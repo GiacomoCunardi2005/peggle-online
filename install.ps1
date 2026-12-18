@@ -1,10 +1,10 @@
 # Peggle Online - installa la mod su Windows (Steam).
 # Uso: doppio clic su Installa-Peggle-Online.cmd, oppure in PowerShell:
-#   irm https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v3.4/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v3.5/install.ps1 | iex
 # Tutto viene scaricato e verificato (SHA-256) prima di toccare i file del gioco.
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-$tag  = 'v3.4'
+$tag  = 'v3.5'
 $base = "https://github.com/GiacomoCunardi2005/peggle-online/releases/download/$tag"
 $cf   = 'https://github.com/cloudflare/cloudflared/releases/download/2026.12.2/cloudflared-windows-amd64.exe'
 $SHA_STEAM    = 'd37a37e305e468dc48fd88eeb4e1056a086881e1be14f66f3590c99a88c44d4c'
@@ -34,10 +34,22 @@ if (-not $dir -or -not (Test-Path "$dir\Peggle.exe")) { Fail "Peggle Deluxe (Ste
 Write-Host "Cartella del gioco: $dir"
 Set-Location -LiteralPath $dir
 
+function IsMod($p) { (Test-Path -LiteralPath $p) -and ([Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $p))) -match 'peggle-online|PeggleOnline') }
+$known = $true
 if ((Sha "Peggle_steam.exe") -eq $SHA_STEAM) { $steamExe = "Peggle_steam.exe" }
 elseif ((Sha "Peggle.exe") -eq $SHA_STEAM) { $steamExe = "Peggle.exe" }
-else { Fail "Peggle.exe non e' Peggle Deluxe 1.01 di Steam. Verifica i file del gioco su Steam e riprova." }
-if ((Sha "bass_orig.dll") -ne $SHA_BASSORIG -and (Sha "bass.dll") -ne $SHA_BASSORIG) { Fail "bass.dll originale non trovata. Verifica i file del gioco su Steam e riprova." }
+else {
+  # versione diversa dalla 1.01 (es. 1.0.2): si installa lo stesso, la mod resta spenta finche' non e' supportata
+  $known = $false
+  if (Test-Path "Peggle_steam.exe") { $steamExe = "Peggle_steam.exe" }
+  elseif (-not (IsMod "Peggle.exe")) { $steamExe = "Peggle.exe" }
+  else { Fail "Peggle.exe originale non trovato. Verifica i file del gioco su Steam e riprova." }
+  Write-Host "ATTENZIONE: versione di Peggle non riconosciuta (SHA-256 $(Sha $steamExe))." -ForegroundColor Yellow
+  Write-Host "  Installo lo stesso; la modalita' online resta spenta finche' questa versione non e' supportata."
+}
+if ((Sha "bass_orig.dll") -eq $SHA_BASSORIG -or (Sha "bass.dll") -eq $SHA_BASSORIG) { }
+elseif (-not $known -and ((Test-Path "bass_orig.dll") -or ((Test-Path "bass.dll") -and -not (IsMod "bass.dll")))) { }
+else { Fail "bass.dll originale non trovata. Verifica i file del gioco su Steam e riprova." }
 
 $tmp = Join-Path $dir (".peggle-online-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Path $tmp | Out-Null
@@ -48,9 +60,16 @@ try {
     if ((Sha (Join-Path $tmp $name)) -ne $sha) { Fail "$name scaricato non e' quello atteso" }
   }
   $b = [IO.File]::ReadAllBytes((Join-Path $dir $steamExe))
+  if (-not $known) {   # il gioco vero e' il secondo eseguibile dentro quello di Steam (o il file intero, senza DRM)
+    $txt = [Text.Encoding]::GetEncoding(28591).GetString($b)
+    $off = $txt.IndexOf("MZ" + [char]0x90 + [char]0 + [char]3 + [char]0 + [char]0 + [char]0, 1, [StringComparison]::Ordinal)
+    if ($off -lt 0) { $off = 0 }
+  }
   $g = New-Object byte[] ($b.Length - $off); [Array]::Copy($b, $off, $g, 0, $g.Length)
   [IO.File]::WriteAllBytes((Join-Path $tmp "PeggleGame.exe"), $g)
-  if ((Sha (Join-Path $tmp "PeggleGame.exe")) -ne $SHA_GAME) { Fail "estrazione del gioco non riuscita" }
+  if ($known) { if ((Sha (Join-Path $tmp "PeggleGame.exe")) -ne $SHA_GAME) { Fail "estrazione del gioco non riuscita" } }
+  elseif ($g[0] -ne 0x4D -or $g[1] -ne 0x5A) { Fail "estrazione del gioco non riuscita" }
+  else { Write-Host "  Gioco estratto: SHA-256 $(Sha (Join-Path $tmp 'PeggleGame.exe'))" }
   Get-Checked "$base/bass.dll" "bass.dll" $SHA_BASS
   Get-Checked "$base/PeggleLauncher.exe" "PeggleLauncher.exe" $SHA_LAUNCHER
   if ((Sha "cloudflared.exe") -ne $SHA_CF) { Get-Checked $cf "cloudflared.exe" $SHA_CF }

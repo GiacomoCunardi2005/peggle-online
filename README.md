@@ -10,7 +10,7 @@ e aprilo con doppio clic. Se Windows dice "PC protetto", clicca *Ulteriori infor
 
 **Linux** (Steam + Proton), incolla nel terminale:
 ```bash
-curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v3.4/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v3.5/install.sh | bash
 ```
 
 ## 2. Gioca
@@ -48,6 +48,8 @@ aver finito lo Stage 1.
   codice, gruppo MODP 2048 bit): chi non conosce il codice non può provare combinazioni fuori
   linea, ogni tentativo è una connessione e dopo 20 sbagliati l'host smette di accettare.
   Restano 10.000 codici possibili: per una partita tra amici va bene, non usarlo per altro.
+- Una versione di Peggle diversa dalla 1.01 (es. 1.0.2) viene installata lo stesso, ma la
+  modalita' online resta spenta finche' non e' supportata.
 - Gli installer scaricano versioni fisse e controllano lo SHA-256 di ogni file prima di
   toccare il gioco; la mod si attiva solo sull'eseguibile esatto di Peggle Deluxe 1.01.
 - La partita resta identica perché a ogni turno l'host manda lo stato completo e ogni tiro
