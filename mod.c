@@ -749,14 +749,8 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID r) {
     // only touch the exact game build the addresses are for (hash of the whole exe)
     char exe[MAX_PATH], hex[65] = "";
     GetModuleFileNameA(0, exe, MAX_PATH);
-    if (!sha256_file(exe, hex) || strcmp(hex, GAME_SHA256)) {
-        logf_("eseguibile non riconosciuto (%s): mod disattivata", hex);
-        char mode[16]; GetPrivateProfileStringA("online", "mode", "off", mode, sizeof mode, ".\\peggle-online.ini");
-        if (_stricmp(mode, "off"))
-            CloseHandle(CreateThread(0, 0, warn_thread, "Versione di Peggle non riconosciuta: la modalita' online e' DISATTIVATA.\n"
-                                     "Serve Peggle Deluxe 1.01 di Steam. Reinstalla Peggle Online.", 0, 0));
-        return TRUE;
-    }
+    if (!sha256_file(exe, hex) || strcmp(hex, GAME_SHA256))   // e.g. 1.0.2: allowed, only noted
+        logf_("versione di Peggle diversa dalla 1.01 (%s): si prova lo stesso", hex);
     config();
     logf_("mod caricata: mode=%s address=%s port=%d", enabled ? (is_host ? "host" : "join") : "off", peer_addr, port);
     if (GetPrivateProfileIntA("online", "sblocca", 0, ".\\peggle-online.ini")) {

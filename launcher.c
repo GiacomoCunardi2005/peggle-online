@@ -120,12 +120,12 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE prev, LPSTR args, int show) {
         return 1;
     }
     char hex[65] = "";
-    int known = sha256_file("PeggleGame.exe", hex) && !strcmp(hex, GAME_SHA256);
-    if (!known) {
-        MessageBoxA(0, "Versione di Peggle non riconosciuta: si gioca senza modalita' online.\n"
-                       "Serve Peggle Deluxe 1.01 di Steam; prova a reinstallare Peggle Online.", "Peggle Online", MB_ICONWARNING);
-        set("mode", "off"); strcpy(mode, "off");
+    // versions other than 1.01 (e.g. 1.0.2) are allowed: only noted in the log
+    if (!sha256_file("PeggleGame.exe", hex) || strcmp(hex, GAME_SHA256)) {
+        FILE *lg = fopen("peggle-online.log", "a");
+        if (lg) fprintf(lg, "finestrella: versione di Peggle diversa dalla 1.01 (%s), si prova lo stesso\n", hex), fclose(lg);
     }
+    int known = 1;
     WNDCLASSA wc = {0}; wc.lpfnWndProc = proc; wc.hInstance = hi; wc.lpszClassName = "PeggleOnline";
     wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1); wc.hCursor = LoadCursor(0, IDC_ARROW);
     RegisterClassA(&wc);
