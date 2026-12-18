@@ -10,7 +10,7 @@ e aprilo con doppio clic. Se Windows dice "PC protetto", clicca *Ulteriori infor
 
 **Linux** (Steam + Proton), incolla nel terminale:
 ```bash
-curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v3.2/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v3.3/install.sh | bash
 ```
 
 ## 2. Gioca
@@ -52,6 +52,9 @@ aver finito lo Stage 1.
   toccare il gioco; la mod si attiva solo sull'eseguibile esatto di Peggle Deluxe 1.01.
 - La partita resta identica perché a ogni turno l'host manda lo stato completo e ogni tiro
   viene rigiocato in modo deterministico. Dettagli in [PIANO.md](PIANO.md).
+
+Su Linux, dentro Steam, la finestrella fa usare al gioco l'audio ALSA invece di PulseAudio: con PulseAudio
+Proton restava bloccato circa un minuto all'avvio ("non risponde"). Il suono passa comunque da PipeWire.
 
 Problemi? Guarda `peggle-online.log` e `cloudflared.log` nella cartella del gioco.
 

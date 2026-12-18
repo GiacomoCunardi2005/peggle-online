@@ -161,6 +161,19 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE prev, LPSTR args, int show) {
     }
     char cmd[MAX_PATH + 512]; snprintf(cmd, sizeof cmd, "\"%s\\PeggleGame.exe\" %s", dir, args);
     AllowSetForegroundWindow(ASFW_ANY);   // let the game window come to the front
+    // Inside Steam's Linux runtime, Proton's winepulse makes DirectSoundCreate hang ~60 s at start
+    // ("not responding"). There ALSA is routed to PulseAudio anyway, so the game uses winealsa
+    // (Wine per-app override, only for PeggleGame.exe; removed again outside the runtime).
+    {
+        char env[512] = ""; HKEY k;
+        int rt = GetEnvironmentVariableA("PULSE_SERVER", env, sizeof env) && strstr(env, "pressure-vessel");
+        if (!RegCreateKeyExA(HKEY_CURRENT_USER, "Software\\Wine\\AppDefaults\\PeggleGame.exe\\DllOverrides",
+                             0, 0, 0, KEY_SET_VALUE, 0, &k, 0)) {
+            if (rt) RegSetValueExA(k, "winepulse.drv", 0, REG_SZ, (const BYTE *)"disabled", 9);
+            else RegDeleteValueA(k, "winepulse.drv");
+            RegCloseKey(k);
+        }
+    }
     STARTUPINFOA si = { sizeof si }; PROCESS_INFORMATION pi;
     FILE *log = fopen("peggle-online.log", "a");
     if (log) fprintf(log, "finestrella: avvio %s (mode=%s)\n", cmd, mode), fclose(log);
