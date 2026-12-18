@@ -377,9 +377,9 @@ static const char *cf_err;
 static void host_waiting(void) {
     char msg[200];
     if (cf_err)         snprintf(msg, sizeof msg, "%s", cf_err);
-    else if (waiting_dns) snprintf(msg, sizeof msg, "codice %s: attendo il DNS del tunnel Cloudflare...", code);
+    else if (waiting_dns) snprintf(msg, sizeof msg, "codice %s: attendo il DNS Cloudflare (puo' richiedere alcuni minuti)...", code);
     else if (publish_err) snprintf(msg, sizeof msg, "ERRORE: il codice %s non e' ancora pubblicato (internet / ntfy.sh?), riprovo...", code);
-    else if (code[0])        snprintf(msg, sizeof msg, "codice per l'amico: %s - %s", code, published ? "PRONTO, in attesa dell'amico" : "preparazione (circa 30 s)...");
+    else if (code[0])        snprintf(msg, sizeof msg, "codice per l'amico: %s - %s", code, published ? "PRONTO, in attesa dell'amico" : "preparazione del tunnel...");
     else if (tunnel_host[0]) snprintf(msg, sizeof msg, "in attesa dell'amico - indirizzo da mandargli (gia' copiato): %s", tunnel_host);
     else if (have_cf)   snprintf(msg, sizeof msg, "apertura del tunnel Cloudflare...");
     else                snprintf(msg, sizeof msg, "in attesa dell'amico sulla porta %d", port);
@@ -416,18 +416,27 @@ static DWORD WINAPI host_tunnel_thread(LPVOID unused) {
         waiting_dns = 1;
         if (!connected && !lost) host_waiting();
         int resolved = 0;
-        for (int i = 0; i < 30 && WaitForSingleObject(cf, 0) == WAIT_TIMEOUT; i++) {
+        DWORD dns_started = GetTickCount(), last_notice = dns_started;
+        logf_("tunnel creato: attendo la pubblicazione DNS");
+        while (WaitForSingleObject(cf, 0) == WAIT_TIMEOUT) {
             if (dns_ready(tunnel_host)) { resolved = 1; break; }
-            if (WaitForSingleObject(cf, 3000) != WAIT_TIMEOUT) break;
+            DWORD now = GetTickCount();
+            if ((DWORD)(now - last_notice) >= 60000) {
+                logf_("DNS del tunnel ancora non disponibile dopo %lu secondi",
+                      (unsigned long)((DWORD)(now - dns_started) / 1000));
+                last_notice = now;
+            }
+            if (WaitForSingleObject(cf, 5000) != WAIT_TIMEOUT) break;
         }
         waiting_dns = 0;
         if (!resolved) {
-            logf_("il DNS del tunnel non e' pronto: apro un nuovo tunnel");
-            TerminateProcess(cf, 1);
+            logf_("tunnel terminato durante l'attesa DNS: riavvio");
             CloseHandle(cf);
             Sleep(3000);
             continue;
         }
+        logf_("DNS del tunnel disponibile dopo %lu secondi",
+              (unsigned long)((DWORD)(GetTickCount() - dns_started) / 1000));
 
         // Publish only a resolvable tunnel. Refresh the address every hour.
         char body[200]; snprintf(body, sizeof body, "T %s %s", hostid, tunnel_host);

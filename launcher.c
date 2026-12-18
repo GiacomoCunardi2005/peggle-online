@@ -74,8 +74,8 @@ static void hosted(HWND w, int ok, int net) {
     snprintf(when, sizeof when, "%lld", now_s());
     set("mode", "host"); set("code", code); set("hostid", hostid); set("address", ""); set("hosted", when);
     snprintf(msg, sizeof msg,
-             "Il tuo codice: %s%s\n\nDallo al tuo amico. Il gioco ora si avvia: dopo circa mezzo minuto\n"
-             "la partita e' raggiungibile (il titolo della finestra dice \"PRONTO\").\n"
+             "Il tuo codice: %s%s\n\nDallo al tuo amico. Il gioco ora si avvia. La preparazione puo' richiedere alcuni minuti.\n"
+             "La partita e' raggiungibile quando il titolo dice \"PRONTO\".\n"
              "L'amico puo' inserire il codice anche prima: aspetta da solo.\n\n"
              "Poi entrambi: Duello -> Play a Friend -> Play Now.", code, reused ? " (lo stesso di prima)" : "");
     MessageBoxA(w, msg, "Peggle Online - ospiti tu", MB_ICONINFORMATION);
