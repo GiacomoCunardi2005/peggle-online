@@ -152,12 +152,13 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE prev, LPSTR args, int show) {
     }
     if (!mode[0]) return 0;                 // window closed: don't start the game
 
-    // online: windowed, so the status in the title bar ("PRONTO", "CONNESSIONE PERSA") is visible
-    if (strcmp(mode, "off")) {
-        HKEY k; DWORD zero = 0;
-        if (!RegCreateKeyExA(HKEY_CURRENT_USER, "Software\\PopCap\\Peggle", 0, 0, 0, KEY_SET_VALUE, 0, &k, 0)) {
-            RegSetValueExA(k, "ScreenMode", 0, REG_DWORD, (BYTE *)&zero, 4); RegCloseKey(k);
-        }
+    // online: windowed, so the status in the title bar ("PRONTO", "CONNESSIONE PERSA") is visible.
+    // The Steam build keeps its settings in Software\Steam\Peggle; the old mode is put back on exit.
+    HKEY gk = 0; DWORD old_mode = 0, old_size = sizeof old_mode, zero = 0; int had_mode = 0;
+    if (strcmp(mode, "off") &&
+        !RegCreateKeyExA(HKEY_CURRENT_USER, "Software\\Steam\\Peggle", 0, 0, 0, KEY_QUERY_VALUE | KEY_SET_VALUE, 0, &gk, 0)) {
+        had_mode = !RegQueryValueExA(gk, "ScreenMode", 0, 0, (BYTE *)&old_mode, &old_size);
+        RegSetValueExA(gk, "ScreenMode", 0, REG_DWORD, (BYTE *)&zero, 4);
     }
     char cmd[MAX_PATH + 512]; snprintf(cmd, sizeof cmd, "\"%s\\PeggleGame.exe\" %s", dir, args);
     AllowSetForegroundWindow(ASFW_ANY);   // let the game window come to the front
@@ -184,6 +185,11 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE prev, LPSTR args, int show) {
     }
     WaitForSingleObject(pi.hProcess, INFINITE);
     DWORD rc = 0; GetExitCodeProcess(pi.hProcess, &rc);
+    if (gk) {
+        if (had_mode) RegSetValueExA(gk, "ScreenMode", 0, REG_DWORD, (BYTE *)&old_mode, 4);
+        else RegDeleteValueA(gk, "ScreenMode");
+        RegCloseKey(gk);
+    }
     if ((log = fopen("peggle-online.log", "a"))) fprintf(log, "finestrella: gioco chiuso, codice %lu\n", rc), fclose(log);
     return 0;
 }
