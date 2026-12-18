@@ -14,27 +14,78 @@ static char mode[8];
 
 static void set(const char *k, const char *v) { WritePrivateProfileStringA("online", k, v, INI); }
 
-static void host(HWND w) {
-    char code[8], buf[4096], msg[300];
-    srand(GetTickCount() ^ GetCurrentProcessId());
-    int net = 0;
-    for (int i = 0; i < 8; i++) {           // pick a code nobody used in the last 12 h
-        snprintf(code, sizeof code, "%04d", rand() % 10000);
-        int n = ntfy(code, 0, buf, sizeof buf);
-        if (n >= 0) net = 1;
-        if (n >= 0 && !strstr(buf, "\"event\":\"message\"")) break;
+static long long now_s(void) { FILETIME f; GetSystemTimeAsFileTime(&f); return (((long long)f.dwHighDateTime << 32) | f.dwLowDateTime) / 10000000; }
+
+#define WM_HOSTED (WM_APP + 1)
+static HWND win, status_txt, buttons[3];
+static char code[8], hostid[40];
+static int reused;
+
+static void busy(int on, const char *txt) {
+    for (int i = 0; i < 3; i++) EnableWindow(buttons[i], !on);
+    EnableWindow(edit, !on);
+    SetWindowTextA(status_txt, txt);
+}
+
+// Reserve a code: free = no message in the last 12 h. Write "R <hostid>", read
+// back, and keep it only if ours is the oldest message (two hosts racing for the
+// same code both see the same order). Runs off the UI thread.
+static DWORD WINAPI host_thread(LPVOID unused) {
+    static char buf[16384]; char prev[8], when[32], owner[40], body[64];
+    GetPrivateProfileStringA("online", "code", "", prev, sizeof prev, INI);
+    GetPrivateProfileStringA("online", "hostid", "", hostid, sizeof hostid, INI);
+    GetPrivateProfileStringA("online", "hosted", "0", when, sizeof when, INI);
+    char m[8]; GetPrivateProfileStringA("online", "mode", "", m, sizeof m, INI);
+    // game restarted within 3 h: same code, if it is still ours
+    if (!strcmp(m, "host") && strlen(prev) == 4 && hostid[0] && now_s() - _atoi64(when) < 3 * 3600
+        && ntfy(prev, 0, buf, sizeof buf) >= 0 && code_owner(buf, owner, sizeof owner) && !strcmp(owner, hostid)) {
+        strcpy(code, prev); reused = 1;
+        PostMessageA(win, WM_HOSTED, 1, 0); return 0;
     }
-    if (!net) MessageBoxA(w, "Non riesco a raggiungere internet (ntfy.sh). Il codice potrebbe non funzionare.", "Peggle Online", MB_ICONWARNING);
-    set("mode", "host"); set("code", code); set("address", "");
-    snprintf(msg, sizeof msg, "Il tuo codice: %s\n\nDallo al tuo amico. Quando si collega, entrambi:\nDuello -> Play a Friend -> Play Now.", code);
+    random_hex(hostid, 8);
+    unsigned int r; BCryptGenRandom(0, (PUCHAR)&r, sizeof r, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+    int net = 0;
+    for (int i = 0; i < 10; i++) {
+        snprintf(code, sizeof code, "%04u", (r + i * 7919u) % 10000);
+        if (ntfy(code, 0, buf, sizeof buf) < 0) continue;
+        net = 1;
+        if (strstr(buf, "\"event\":\"message\"")) continue;          // taken
+        snprintf(body, sizeof body, "R %s", hostid);
+        if (ntfy(code, body, 0, 0) < 0) continue;
+        Sleep(1500);                                                   // let a racing host's message land
+        if (ntfy(code, 0, buf, sizeof buf) >= 0 && code_owner(buf, owner, sizeof owner) && !strcmp(owner, hostid)) {
+            PostMessageA(win, WM_HOSTED, 1, 0); return 0;
+        }
+    }
+    PostMessageA(win, WM_HOSTED, 0, net);
+    return 0;
+}
+
+static void hosted(HWND w, int ok, int net) {
+    if (!ok) {
+        busy(0, "");
+        MessageBoxA(w, net ? "Non trovo un codice libero, riprova tra poco."
+                           : "Non riesco a raggiungere internet (ntfy.sh). Controlla la connessione e riprova.",
+                    "Peggle Online", MB_ICONWARNING);
+        return;
+    }
+    char msg[400], when[32];
+    snprintf(when, sizeof when, "%lld", now_s());
+    set("mode", "host"); set("code", code); set("hostid", hostid); set("address", ""); set("hosted", when);
+    snprintf(msg, sizeof msg,
+             "Il tuo codice: %s%s\n\nDallo al tuo amico. Il gioco ora si avvia: dopo circa mezzo minuto\n"
+             "la partita e' raggiungibile (il titolo della finestra dice \"PRONTO\").\n"
+             "L'amico puo' inserire il codice anche prima: aspetta da solo.\n\n"
+             "Poi entrambi: Duello -> Play a Friend -> Play Now.", code, reused ? " (lo stesso di prima)" : "");
     MessageBoxA(w, msg, "Peggle Online - ospiti tu", MB_ICONINFORMATION);
     strcpy(mode, "host");
+    DestroyWindow(w);
 }
 
 static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     if (m == WM_COMMAND) {
         int id = LOWORD(wp);
-        if (id == ID_HOST) host(w);
+        if (id == ID_HOST) { busy(1, "Cerco un codice libero..."); CloseHandle(CreateThread(0, 0, host_thread, 0, 0, 0)); return 0; }
         else if (id == ID_JOIN) {
             char code[16]; GetWindowTextA(edit, code, sizeof code);
             if (strlen(code) != 4 || strspn(code, "0123456789") != 4) {
@@ -48,6 +99,7 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
         DestroyWindow(w);
         return 0;
     }
+    if (m == WM_HOSTED) { hosted(w, (int)wp, (int)lp); return 0; }
     if (m == WM_CLOSE) { DestroyWindow(w); return 0; }
     if (m == WM_DESTROY) { PostQuitMessage(0); return 0; }
     return DefWindowProcA(w, m, wp, lp);
@@ -67,27 +119,37 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE prev, LPSTR args, int show) {
         MessageBoxA(0, "PeggleGame.exe non trovato: rilancia l'installazione di Peggle Online.", "Peggle Online", MB_ICONERROR);
         return 1;
     }
+    char hex[65] = "";
+    int known = sha256_file("PeggleGame.exe", hex) && !strcmp(hex, GAME_SHA256);
+    if (!known) {
+        MessageBoxA(0, "Versione di Peggle non riconosciuta: si gioca senza modalita' online.\n"
+                       "Serve Peggle Deluxe 1.01 di Steam; prova a reinstallare Peggle Online.", "Peggle Online", MB_ICONWARNING);
+        set("mode", "off"); strcpy(mode, "off");
+    }
     WNDCLASSA wc = {0}; wc.lpfnWndProc = proc; wc.hInstance = hi; wc.lpszClassName = "PeggleOnline";
     wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1); wc.hCursor = LoadCursor(0, IDC_ARROW);
     RegisterClassA(&wc);
     RECT r = { 0, 0, 300, 230 };
     AdjustWindowRect(&r, WS_CAPTION | WS_SYSMENU, FALSE);
     int ww = r.right - r.left, wh = r.bottom - r.top;
-    HWND w = CreateWindowA("PeggleOnline", "Peggle Online", WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+    HWND w = 0;
+    if (known) {
+    w = win = CreateWindowA("PeggleOnline", "Peggle Online", WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
                            (GetSystemMetrics(SM_CXSCREEN) - ww) / 2, (GetSystemMetrics(SM_CYSCREEN) - wh) / 2, ww, wh, 0, 0, hi, 0);
-    ctl(w, "STATIC", "Duello online con un amico", 0, 20, 14, 260, 18, 0);
-    ctl(w, "BUTTON", "Ospita una partita (ti do un codice)", BS_PUSHBUTTON, 20, 40, 260, 32, ID_HOST);
+    status_txt = ctl(w, "STATIC", "Duello online con un amico", 0, 20, 14, 260, 18, 0);
+    buttons[0] = ctl(w, "BUTTON", "Ospita una partita (ti do un codice)", BS_PUSHBUTTON, 20, 40, 260, 32, ID_HOST);
     ctl(w, "STATIC", "Codice dell'amico:", 0, 20, 92, 110, 18, 0);
     edit = ctl(w, "EDIT", "", ES_NUMBER | ES_CENTER, 130, 88, 60, 24, ID_CODE);
     SendMessageA(edit, EM_LIMITTEXT, 4, 0);
-    ctl(w, "BUTTON", "Unisciti", BS_PUSHBUTTON, 200, 86, 80, 28, ID_JOIN);
-    ctl(w, "BUTTON", "Gioca da solo", BS_PUSHBUTTON, 20, 140, 260, 32, ID_SOLO);
+    buttons[1] = ctl(w, "BUTTON", "Unisciti", BS_PUSHBUTTON, 200, 86, 80, 28, ID_JOIN);
+    buttons[2] = ctl(w, "BUTTON", "Gioca da solo", BS_PUSHBUTTON, 20, 140, 260, 32, ID_SOLO);
     ctl(w, "STATIC", "Poi in Peggle: Duello -> Play a Friend", 0, 20, 190, 260, 18, 0);
     SetForegroundWindow(w);
 
     MSG m;
     while (GetMessageA(&m, 0, 0, 0) > 0)
         if (!IsDialogMessageA(w, &m)) { TranslateMessage(&m); DispatchMessageA(&m); }
+    }
     if (!mode[0]) return 0;                 // window closed: don't start the game
 
     char cmd[MAX_PATH + 512]; snprintf(cmd, sizeof cmd, "\"%s\\PeggleGame.exe\" %s", dir, args);

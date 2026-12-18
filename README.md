@@ -21,7 +21,13 @@ curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/ma
 
 Non serve fare le cose nello stesso momento: l'amico può entrare anche minuti dopo, e chi
 entra per ultimo si ritrova la partita dell'altro (stesso livello, pioli, personaggi, punteggi).
+**Livello e personaggi li decide chi ospita**: l'amico può scegliere quello che vuole (anche
+Random), appena entra il suo gioco viene sostituito con quello dell'host.
 Mentre tira l'avversario vedi la sua mira e il suo tiro in diretta; il tuo cannone è bloccato.
+
+Se la connessione cade (o uno chiude il gioco) la partita va **in pausa** e il titolo della
+finestra dice *CONNESSIONE PERSA*: si riprende da sola appena l'altro torna (riaprendo il
+gioco l'host ritrova lo stesso codice per 3 ore).
 
 Per giocare da soli c'è il pulsante **Gioca da solo**. Il Duello è già sbloccato anche senza
 aver finito lo Stage 1.
@@ -32,7 +38,12 @@ aver finito lo Stage 1.
 - Chi ospita apre un tunnel Cloudflare gratuito (`cloudflared.exe`, avviato e chiuso col gioco):
   la connessione è peer-to-peer attraverso Cloudflare, senza server nostri.
 - L'indirizzo del tunnel viene pubblicato su [ntfy.sh](https://ntfy.sh) sotto il codice; il gioco
-  dell'amico lo legge da lì. Il codice vale ~12 ore.
+  dell'amico lo legge da lì. Il codice vale ~12 ore e viene ripubblicato ogni ora.
+- Le 4 cifre servono solo a trovarsi: chi si collega deve dimostrare di conoscere il codice
+  (HMAC con chiave derivata dal codice), dopo 20 tentativi sbagliati l'host smette di accettare.
+  Non è una protezione forte: per una partita tra amici va bene, non usarlo per altro.
+- Gli installer scaricano versioni fisse e controllano lo SHA-256 di ogni file prima di
+  toccare il gioco; la mod si attiva solo sull'eseguibile esatto di Peggle Deluxe 1.01.
 - La partita resta identica perché a ogni turno l'host manda lo stato completo e ogni tiro
   viene rigiocato in modo deterministico. Dettagli in [PIANO.md](PIANO.md).
 

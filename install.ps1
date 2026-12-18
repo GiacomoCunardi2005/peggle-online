@@ -1,11 +1,22 @@
 # Peggle Online - installa la mod su Windows (Steam).
 # Uso: doppio clic su Installa-Peggle-Online.cmd, oppure in PowerShell:
 #   irm https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/main/install.ps1 | iex
+# Tutto viene scaricato e verificato (SHA-256) prima di toccare i file del gioco.
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-$raw = 'https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/main'
-$cf  = 'https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe'
+$tag  = 'v3.0'
+$base = "https://github.com/GiacomoCunardi2005/peggle-online/releases/download/$tag"
+$cf   = 'https://github.com/cloudflare/cloudflared/releases/download/2026.12.2/cloudflared-windows-amd64.exe'
+$SHA_STEAM    = 'd37a37e305e468dc48fd88eeb4e1056a086881e1be14f66f3590c99a88c44d4c'
+$SHA_BASSORIG = '3627adef7e04dd7aa9b8e116d0afc11dcee40d0e09d573210a4f86bdc81a80b6'
+$SHA_GAME     = 'fb5236ffd85fae4c66378d0367d01fed4230b9d4db73d24dff754e9919177a13'
+$SHA_BASS     = '7c51e247d45375747d6513940dc363b153693455a58fe21b0779afb92a1eddc9'
+$SHA_LAUNCHER = 'f622e70cc60dd3b2259cc00d38a855178fd49b0bbb2238f6d7ec1c04b185afd5'
+$SHA_CF       = '6957105acaf646bd45a85f651057bde93738a7124dc41d6324f8abfe530a7264'
 $off = 1855906   # il gioco vero dentro il Peggle.exe di Steam
+
+function Fail($msg) { Write-Host ""; Write-Host "ERRORE: $msg" -ForegroundColor Red; Write-Host "Nessun file del gioco e' stato modificato."; throw "installazione interrotta" }
+function Sha($p) { if (Test-Path -LiteralPath $p) { (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLower() } else { '' } }
 
 $dir = $env:PEGGLE_DIR
 if (-not $dir) {
@@ -19,35 +30,43 @@ if (-not $dir) {
     }
   }
 }
-if (-not $dir -or -not (Test-Path "$dir\Peggle.exe")) { throw "Peggle Deluxe (Steam) non trovato." }
+if (-not $dir -or -not (Test-Path "$dir\Peggle.exe")) { Fail "Peggle Deluxe (Steam) non trovato." }
 Write-Host "Cartella del gioco: $dir"
-Set-Location $dir
+Set-Location -LiteralPath $dir
 
-function Test-SteamExe($p) {
-  if (-not (Test-Path $p)) { return $false }
-  $b = [IO.File]::ReadAllBytes($p)
-  return ($b.Length -gt $off + 2 -and $b[$off] -eq 0x4D -and $b[$off + 1] -eq 0x5A)
-}
-# Peggle.exe di Steam (launcher DRM) -> Peggle_steam.exe; il gioco vero -> PeggleGame.exe
-if (Test-SteamExe "$dir\Peggle.exe") { Move-Item -Force Peggle.exe Peggle_steam.exe }
-if (-not (Test-SteamExe "$dir\Peggle_steam.exe")) { throw "Peggle.exe originale non riconosciuto: serve Peggle Deluxe 1.01 di Steam." }
-$b = [IO.File]::ReadAllBytes("$dir\Peggle_steam.exe")
-$g = New-Object byte[] ($b.Length - $off); [Array]::Copy($b, $off, $g, 0, $g.Length)
-[IO.File]::WriteAllBytes("$dir\PeggleGame.exe", $g)
+if ((Sha "Peggle_steam.exe") -eq $SHA_STEAM) { $steamExe = "Peggle_steam.exe" }
+elseif ((Sha "Peggle.exe") -eq $SHA_STEAM) { $steamExe = "Peggle.exe" }
+else { Fail "Peggle.exe non e' Peggle Deluxe 1.01 di Steam. Verifica i file del gioco su Steam e riprova." }
+if ((Sha "bass_orig.dll") -ne $SHA_BASSORIG -and (Sha "bass.dll") -ne $SHA_BASSORIG) { Fail "bass.dll originale non trovata. Verifica i file del gioco su Steam e riprova." }
 
-if (-not (Test-Path bass_orig.dll)) { Rename-Item bass.dll bass_orig.dll }
-Invoke-WebRequest "$raw/bass.dll" -OutFile bass.dll.new -UseBasicParsing
-Move-Item -Force bass.dll.new bass.dll
-# Steam avvia Peggle.exe: ora e' la finestrella Ospita / Unisciti / Gioca da solo
-Invoke-WebRequest "$raw/PeggleLauncher.exe" -OutFile Peggle.exe.new -UseBasicParsing
-Move-Item -Force Peggle.exe.new Peggle.exe
-if (-not (Test-Path cloudflared.exe)) {
-  Write-Host "Scarico cloudflared (tunnel Cloudflare, ~55 MB)..."
-  Invoke-WebRequest $cf -OutFile cloudflared.exe.new -UseBasicParsing
-  Move-Item -Force cloudflared.exe.new cloudflared.exe
+$tmp = Join-Path $dir (".peggle-online-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
+New-Item -ItemType Directory -Path $tmp | Out-Null
+try {
+  function Get-Checked($url, $name, $sha) {
+    Write-Host "Scarico $name..."
+    try { Invoke-WebRequest $url -OutFile (Join-Path $tmp $name) -UseBasicParsing } catch { Fail "download di $name non riuscito (connessione?)" }
+    if ((Sha (Join-Path $tmp $name)) -ne $sha) { Fail "$name scaricato non e' quello atteso" }
+  }
+  $b = [IO.File]::ReadAllBytes((Join-Path $dir $steamExe))
+  $g = New-Object byte[] ($b.Length - $off); [Array]::Copy($b, $off, $g, 0, $g.Length)
+  [IO.File]::WriteAllBytes((Join-Path $tmp "PeggleGame.exe"), $g)
+  if ((Sha (Join-Path $tmp "PeggleGame.exe")) -ne $SHA_GAME) { Fail "estrazione del gioco non riuscita" }
+  Get-Checked "$base/bass.dll" "bass.dll" $SHA_BASS
+  Get-Checked "$base/PeggleLauncher.exe" "PeggleLauncher.exe" $SHA_LAUNCHER
+  if ((Sha "cloudflared.exe") -ne $SHA_CF) { Get-Checked $cf "cloudflared.exe" $SHA_CF }
+
+  # applica: prima copia gli originali, poi sostituisci
+  if (-not (Test-Path "Peggle_steam.exe")) { Copy-Item "Peggle.exe" "Peggle_steam.exe" }
+  if (-not (Test-Path "bass_orig.dll")) { Copy-Item "bass.dll" "bass_orig.dll" }
+  Move-Item -Force (Join-Path $tmp "PeggleGame.exe") "PeggleGame.exe"
+  Move-Item -Force (Join-Path $tmp "bass.dll") "bass.dll"
+  if (Test-Path (Join-Path $tmp "cloudflared.exe")) { Move-Item -Force (Join-Path $tmp "cloudflared.exe") "cloudflared.exe" }
+  Move-Item -Force (Join-Path $tmp "PeggleLauncher.exe") "Peggle.exe"   # per ultimo
+  Unblock-File "bass.dll", "Peggle.exe", "PeggleGame.exe", "cloudflared.exe"
+  if (-not (Test-Path "peggle-online.ini")) { "[online]`r`nsblocca=1" | Set-Content -Encoding ASCII "peggle-online.ini" }
+} finally {
+  Remove-Item -Recurse -Force -LiteralPath $tmp -ErrorAction SilentlyContinue
 }
-Unblock-File bass.dll, Peggle.exe, PeggleGame.exe, cloudflared.exe
-if (-not (Test-Path peggle-online.ini)) { "[online]`r`nsblocca=1" | Set-Content -Encoding ASCII peggle-online.ini }
 
 Write-Host ""
 Write-Host "Fatto! Avvia Peggle da Steam: si apre una finestrella."
