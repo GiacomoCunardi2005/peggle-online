@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
 # Peggle Online - installa la mod su Linux (Steam + Proton).
-# Uso: curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/main/install.sh | bash
+# Uso: curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v3.1/install.sh | bash
 # Tutto viene scaricato e verificato (SHA-256) prima di toccare i file del gioco.
 set -euo pipefail
-TAG=v3.0
+TAG=v3.1
 BASE=${BASE:-https://github.com/GiacomoCunardi2005/peggle-online/releases/download/$TAG}
 CF=${CF:-https://github.com/cloudflare/cloudflared/releases/download/2026.12.2/cloudflared-windows-amd64.exe}
 SHA_STEAM=d37a37e305e468dc48fd88eeb4e1056a086881e1be14f66f3590c99a88c44d4c      # Peggle.exe 1.01 di Steam
 SHA_BASSORIG=3627adef7e04dd7aa9b8e116d0afc11dcee40d0e09d573210a4f86bdc81a80b6   # bass.dll originale
 SHA_GAME=fb5236ffd85fae4c66378d0367d01fed4230b9d4db73d24dff754e9919177a13       # gioco senza launcher DRM
-SHA_BASS=7c51e247d45375747d6513940dc363b153693455a58fe21b0779afb92a1eddc9
-SHA_LAUNCHER=f622e70cc60dd3b2259cc00d38a855178fd49b0bbb2238f6d7ec1c04b185afd5
+SHA_BASS=58876ad603c697fc4085d87d940b21ddbc899e0d6d666036b96a827b5b5285aa
+SHA_LAUNCHER=799e3dab425026f0ad7902a8827e35063a3e3023794d02240e452dff462a0f6f
 SHA_CF=6957105acaf646bd45a85f651057bde93738a7124dc41d6324f8abfe530a7264         # cloudflared 2026.12.2
 OFF=1855906   # il gioco vero dentro il Peggle.exe di Steam
 

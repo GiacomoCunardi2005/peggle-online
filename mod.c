@@ -309,32 +309,46 @@ static void host_waiting(void) {
     set_title(msg);
 }
 
+// Keeps the tunnel up for the whole game: if cloudflared does not start, gives no
+// address within 90 s or dies later, it is restarted and the new address republished.
 static DWORD WINAPI host_tunnel_thread(LPVOID unused) {
-    char buf[8192];
-    for (int i = 0; i < 90 && !tunnel_host[0]; i++) {
-        Sleep(1000);
-        FILE *f = fopen("cloudflared.log", "rb"); if (!f) continue;
-        buf[fread(buf, 1, sizeof buf - 1, f)] = 0; fclose(f);
-        find_tunnel(buf, tunnel_host, sizeof tunnel_host);
-    }
-    if (!tunnel_host[0]) { set_title("ERRORE: tunnel Cloudflare non partito (vedi cloudflared.log)"); return 0; }
-    if (code[0]) {   // publish the address under the code, once the name resolves
+    char buf[8192], args[100];
+    snprintf(args, sizeof args, "tunnel --no-autoupdate --url tcp://localhost:%d", port);
+    for (;;) {
+        tunnel_host[0] = 0; published = 0;
+        HANDLE cf = cf_spawn(args);
+        for (int i = 0; cf && i < 90 && !tunnel_host[0] && WaitForSingleObject(cf, 1000) == WAIT_TIMEOUT; i++) {
+            FILE *f = fopen("cloudflared.log", "rb"); if (!f) continue;
+            buf[fread(buf, 1, sizeof buf - 1, f)] = 0; fclose(f);
+            find_tunnel(buf, tunnel_host, sizeof tunnel_host);
+        }
+        if (!tunnel_host[0]) {
+            set_title(cf ? "ERRORE: tunnel Cloudflare non partito (internet?), riprovo..."
+                         : "ERRORE: cloudflared.exe non parte (antivirus? reinstalla), riprovo...");
+            if (cf) { TerminateProcess(cf, 1); CloseHandle(cf); }
+            Sleep(10000); continue;
+        }
+        if (!code[0]) {   // no code: hand the address over by clipboard
+            clipboard_set(tunnel_host);
+            if (!connected) host_waiting();
+            WaitForSingleObject(cf, INFINITE); CloseHandle(cf); continue;
+        }
+        if (!connected && !lost) host_waiting();
+        // publish the address under the code once the name resolves, renew every hour
         for (int i = 0; i < 40 && !dns_ready(tunnel_host); i++) Sleep(3000);
         char body[200]; snprintf(body, sizeof body, "T %s %s", hostid, tunnel_host);
-        for (;;) {   // publish, then renew every hour so the code never expires while the game is open
+        do {
             while (ntfy(code, body, 0, 0) < 0) {   // keep trying, with the error on screen
                 publish_err = 1;
                 if (!connected && !lost) host_waiting();
                 logf_("pubblicazione del codice fallita, riprovo");
-                Sleep(10000);
+                if (WaitForSingleObject(cf, 10000) != WAIT_TIMEOUT) break;
             }
             if (publish_err || !published) { publish_err = 0; published = 1; logf_("pubblicato indirizzo per il codice %s", code); if (!connected && !lost) host_waiting(); }
-            Sleep(3600 * 1000);
-        }
+        } while (WaitForSingleObject(cf, 3600 * 1000) == WAIT_TIMEOUT);
+        logf_("cloudflared terminato: riavvio il tunnel");
+        CloseHandle(cf);
     }
-    clipboard_set(tunnel_host);
-    if (!connected) host_waiting();
-    return 0;
 }
 
 static DWORD WINAPI host_session(LPVOID s) {
@@ -358,9 +372,7 @@ static DWORD WINAPI net_thread(LPVOID unused) {
             return 0;
         }
         if (have_cf) {
-            char args[100]; snprintf(args, sizeof args, "tunnel --no-autoupdate --url tcp://localhost:%d", port);
-            if (cf_spawn(args)) CloseHandle(CreateThread(0, 0, host_tunnel_thread, 0, 0, 0));
-            else set_title("ERRORE: cloudflared.exe non parte (antivirus? reinstalla)");
+            CloseHandle(CreateThread(0, 0, host_tunnel_thread, 0, 0, 0));
             host_waiting();
         } else {
             char ip[64] = "", msg[160];

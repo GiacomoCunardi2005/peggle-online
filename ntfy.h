@@ -126,3 +126,84 @@ static int sha256_file(const char *path, char hex[65]) {
     for (int i = 0; i < 32; i++) sprintf(hex + 2 * i, "%02x", d[i]);
     return 1;
 }
+// ---- SPEKE: password-authenticated key exchange over the 2048-bit MODP group (RFC 3526 #14).
+// Generator from the code: g = H(code)^2 mod p (in the prime-order subgroup). Each side
+// sends g^x; both get K = g^(xy). Somebody without the code learns nothing they can test
+// guesses against offline: every guess costs one connection (and the host stops after 20).
+// ponytail: plain Montgomery modexp, not constant time; fine for a game handshake.
+#include <stdint.h>
+#define BN 64                                  // 32-bit limbs, little endian
+typedef uint32_t limb;
+static const char MODP14[] =
+"FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD129024E088A67CC74020BBEA63B139B22514A08798E3404DD"
+"EF9519B3CD3A431B302B0A6DF25F14374FE1356D6D51C245E485B576625E7EC6F44C42E9A637ED6B0BFF5CB6F406B7ED"
+"EE386BFB5A899FA5AE9F24117C4B1FE649286651ECE45B3DC2007CB8A163BF0598DA48361C55D39A69163FA8FD24CF5F"
+"83655D23DCA3AD961C62F356208552BB9ED529077096966D670C354E4ABC9804F1746C08CA18217C32905E462E36CE3B"
+"E39E772C180E86039B2783A2EC07A28FB5C55DF06F4C52C9DE2BCBF6955817183995497CEA956AE515D2261898FA0510"
+"15728E5A8AACAA68FFFFFFFFFFFFFFFF";
+static limb bn_p[BN], bn_rr[BN], bn_pinv;
+
+static void bn_from_bytes(limb *r, const unsigned char *b) {   // 256 bytes big endian
+    for (int i = 0; i < BN; i++) { const unsigned char *q = b + 256 - 4 * (i + 1); r[i] = (limb)q[0] << 24 | q[1] << 16 | q[2] << 8 | q[3]; }
+}
+static void bn_to_bytes(unsigned char *b, const limb *r) {
+    for (int i = 0; i < BN; i++) { unsigned char *q = b + 256 - 4 * (i + 1); q[0] = r[i] >> 24; q[1] = r[i] >> 16; q[2] = r[i] >> 8; q[3] = r[i]; }
+}
+static int bn_cmp(const limb *a, const limb *b) {
+    for (int i = BN - 1; i >= 0; i--) if (a[i] != b[i]) return a[i] < b[i] ? -1 : 1;
+    return 0;
+}
+static void bn_sub(limb *a, const limb *b) {   // a -= b
+    uint64_t br = 0;
+    for (int i = 0; i < BN; i++) { uint64_t d = (uint64_t)a[i] - b[i] - br; a[i] = (limb)d; br = (d >> 32) & 1; }
+}
+static void bn_init(void) {
+    if (bn_pinv) return;
+    unsigned char b[256];
+    for (int i = 0; i < 256; i++) { unsigned v; sscanf(MODP14 + 2 * i, "%2x", &v); b[i] = v; }
+    bn_from_bytes(bn_p, b);
+    limb inv = bn_p[0]; for (int i = 0; i < 5; i++) inv *= 2 - bn_p[0] * inv;
+    bn_pinv = -inv;
+    memset(bn_rr, 0, sizeof bn_rr); bn_rr[0] = 1;   // R^2 mod p = 2^4096 mod p, by doubling
+    for (int k = 0; k < 4096; k++) {
+        limb top = bn_rr[BN - 1] >> 31;
+        for (int i = BN - 1; i > 0; i--) bn_rr[i] = bn_rr[i] << 1 | bn_rr[i - 1] >> 31;
+        bn_rr[0] <<= 1;
+        if (top || bn_cmp(bn_rr, bn_p) >= 0) bn_sub(bn_rr, bn_p);
+    }
+}
+static void bn_mont(limb *r, const limb *a, const limb *b) {   // r = a*b/R mod p
+    limb t[BN + 2] = {0};
+    for (int i = 0; i < BN; i++) {
+        uint64_t c = 0;
+        for (int j = 0; j < BN; j++) { c += (uint64_t)t[j] + (uint64_t)a[j] * b[i]; t[j] = (limb)c; c >>= 32; }
+        c += t[BN]; t[BN] = (limb)c; t[BN + 1] = (limb)(c >> 32);
+        limb m = t[0] * bn_pinv;
+        c = (uint64_t)t[0] + (uint64_t)m * bn_p[0]; c >>= 32;
+        for (int j = 1; j < BN; j++) { c += (uint64_t)t[j] + (uint64_t)m * bn_p[j]; t[j - 1] = (limb)c; c >>= 32; }
+        c += t[BN]; t[BN - 1] = (limb)c; t[BN] = t[BN + 1] + (limb)(c >> 32);
+    }
+    if (t[BN] || bn_cmp(t, bn_p) >= 0) bn_sub(t, bn_p);
+    memcpy(r, t, BN * sizeof(limb));
+}
+// r = base^e mod p, e big endian of n bytes; all values plain (not Montgomery)
+static void bn_pow(limb *r, const limb *base, const unsigned char *e, int n) {
+    limb b[BN], x[BN], one[BN] = {1};
+    bn_init();
+    bn_mont(b, base, bn_rr);
+    bn_mont(x, one, bn_rr);
+    for (int i = 0; i < n; i++)
+        for (int k = 7; k >= 0; k--) { bn_mont(x, x, x); if (e[i] >> k & 1) bn_mont(x, x, b); }
+    bn_mont(r, x, one);
+}
+// valid public value: 1 < y < p-1 and y in the order-q subgroup (y^q == 1)
+static int bn_valid(const limb *y) {
+    limb one[BN] = {1}, pm1[BN], r[BN]; unsigned char q[256];
+    bn_init();
+    memcpy(pm1, bn_p, sizeof pm1); pm1[0] -= 1;
+    if (bn_cmp(y, one) <= 0 || bn_cmp(y, pm1) >= 0) return 0;
+    bn_to_bytes(q, pm1);                                   // q = (p-1)/2
+    for (int i = 255; i >= 0; i--) q[i] = q[i] >> 1 | (i ? q[i - 1] << 7 : 0);
+    bn_pow(r, y, q, 256);
+    return !bn_cmp(r, one);
+}

@@ -10,7 +10,7 @@ e aprilo con doppio clic. Se Windows dice "PC protetto", clicca *Ulteriori infor
 
 **Linux** (Steam + Proton), incolla nel terminale:
 ```bash
-curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v3.1/install.sh | bash
 ```
 
 ## 2. Gioca

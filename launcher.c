@@ -152,13 +152,25 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE prev, LPSTR args, int show) {
     }
     if (!mode[0]) return 0;                 // window closed: don't start the game
 
+    // online: windowed, so the status in the title bar ("PRONTO", "CONNESSIONE PERSA") is visible
+    if (strcmp(mode, "off")) {
+        HKEY k; DWORD zero = 0;
+        if (!RegCreateKeyExA(HKEY_CURRENT_USER, "Software\\PopCap\\Peggle", 0, 0, 0, KEY_SET_VALUE, 0, &k, 0)) {
+            RegSetValueExA(k, "ScreenMode", 0, REG_DWORD, (BYTE *)&zero, 4); RegCloseKey(k);
+        }
+    }
     char cmd[MAX_PATH + 512]; snprintf(cmd, sizeof cmd, "\"%s\\PeggleGame.exe\" %s", dir, args);
     AllowSetForegroundWindow(ASFW_ANY);   // let the game window come to the front
     STARTUPINFOA si = { sizeof si }; PROCESS_INFORMATION pi;
+    FILE *log = fopen("peggle-online.log", "a");
+    if (log) fprintf(log, "finestrella: avvio %s (mode=%s)\n", cmd, mode), fclose(log);
     if (!CreateProcessA(0, cmd, 0, 0, FALSE, 0, 0, dir, &si, &pi)) {
+        if ((log = fopen("peggle-online.log", "a"))) fprintf(log, "finestrella: avvio fallito (%lu)\n", GetLastError()), fclose(log);
         MessageBoxA(0, "Non riesco ad avviare PeggleGame.exe.", "Peggle Online", MB_ICONERROR);
         return 1;
     }
     WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD rc = 0; GetExitCodeProcess(pi.hProcess, &rc);
+    if ((log = fopen("peggle-online.log", "a"))) fprintf(log, "finestrella: gioco chiuso, codice %lu\n", rc), fclose(log);
     return 0;
 }
