@@ -1,7 +1,7 @@
-// Peggle Deluxe 1.01 (Steam) - online Duel mod.
+// Peggle Deluxe 1.01 / 1.0.2 (Steam) - online Duel mod.
 // Built as a bass.dll proxy: every BASS_* export forwards to bass_orig.dll (bass.spec).
-// Addresses are for the game exe (base 0x400000), cross-checked with
-// Thunderball (decomp) and Haggle (mod SDK). See PIANO.md for the design.
+// Addresses are for the exact game builds identified in game_build.h (base 0x400000).
+// See PIANO.md for the design.
 #include <winsock2.h>
 #include <windows.h>
 #include <stdio.h>
@@ -10,12 +10,13 @@
 #include <string.h>
 #include <stdarg.h>
 #include "ntfy.h"
+#include "game_build.h"
 
 typedef unsigned char u8;
 typedef unsigned int u32;
 
 // ---------------------------------------------------------------- game layout
-#define APP_PTR        0x00687394          // ThunderballApp*
+// These object offsets are shared by both builds.
 #define APP_BOARD      0x7b8               // Board*
 #define BOARD_LOGIC    0x154               // LogicMgr*
 #define LOGIC_STATE    0x004               // 1 PreShot, 2 Shot, 3 PostShot ...
@@ -23,18 +24,36 @@ typedef unsigned int u32;
 #define LOGIC_PLAYER   0x128               // player whose turn it is (0/1)
 #define LOGIC_ANGLE    0x0e0               // gun angle (radians)
 
-#define FN_BOARD_UPDATE   0x00410e10
-#define FN_LOGIC_UPDATE   0x004730d0
-#define FN_BEGINSHOT      0x0046ac70
-#define FN_MOUSEDOWN      0x00472810
-#define FN_MOUSEUP        0x0045ebb0
-#define FN_MOUSEMOVE      0x0043d5d0
-#define FN_MOUSEDRAG      0x0043d620
-#define FN_MOUSEWHEEL     0x0043d6a0
-#define FN_GETSYNCPOINT   0x004249c0       // Board::GetSyncPoint() -> DataWriter*
-#define FN_SETSYNCPOINT   0x00424a70       // Board::SetSyncPoint(DataWriter*, bool)
-#define FN_SETGUNANGLE    0x00436fd0       // LogicMgr::SetGunAngle(float rad)
-#define DATAWRITER_VTBL   0x0060db08
+typedef struct {
+    u32 app_ptr, datawriter_vtbl;
+    u32 board_update, logic_update, beginshot, mousedown, mouseup;
+    u32 mousemove, mousedrag, mousewheel;
+    u32 get_syncpoint, set_syncpoint, set_gun_angle;
+    u32 duel_lock, level_lock;
+    int mousemove_len, mousedrag_len;
+} GameLayout;
+
+static const GameLayout layouts[] = {
+    [GAME_101] = {
+        .app_ptr = 0x00687394, .datawriter_vtbl = 0x0060db08,
+        .board_update = 0x00410e10, .logic_update = 0x004730d0, .beginshot = 0x0046ac70,
+        .mousedown = 0x00472810, .mouseup = 0x0045ebb0, .mousemove = 0x0043d5d0,
+        .mousedrag = 0x0043d620, .mousewheel = 0x0043d6a0,
+        .get_syncpoint = 0x004249c0, .set_syncpoint = 0x00424a70, .set_gun_angle = 0x00436fd0,
+        .duel_lock = 0x004a9246, .level_lock = 0x004036b0,
+        .mousemove_len = 10, .mousedrag_len = 6,
+    },
+    [GAME_102] = {
+        .app_ptr = 0x0066344c, .datawriter_vtbl = 0x005fde6c,
+        .board_update = 0x00410540, .logic_update = 0x004737e0, .beginshot = 0x0046a4f0,
+        .mousedown = 0x00472f70, .mouseup = 0x0045e4c0, .mousemove = 0x0043d020,
+        .mousedrag = 0x0043d070, .mousewheel = 0x0043d0f0,
+        .get_syncpoint = 0x004251c0, .set_syncpoint = 0x00425270, .set_gun_angle = 0x00437840,
+        .duel_lock = 0x004ab77d, .level_lock = 0x004035a0,
+        .mousemove_len = 7, .mousedrag_len = 10,
+    },
+};
+static const GameLayout *game;
 
 enum { ST_PRESHOT = 1 };
 
@@ -57,7 +76,7 @@ static MouseUp_t    o_mouseup;
 static MouseXY_t    o_mousemove, o_mousedrag;
 static MouseWheel_t o_mousewheel;
 
-static char *board(void) { char *app = *(char **)APP_PTR; return app ? *(char **)(app + APP_BOARD) : 0; }
+static char *board(void) { char *app = *(char **)game->app_ptr; return app ? *(char **)(app + APP_BOARD) : 0; }
 static int  st(char *l)  { return *(int *)(l + LOGIC_STATE); }
 static int  cur(char *l) { return *(int *)(l + LOGIC_PLAYER); }
 static int  duel(char *l) { return l && *(u8 *)(l + LOGIC_ISDUEL); }
@@ -84,7 +103,7 @@ static void *hook(u32 at, void *fn, int n) {
     u8 *t = VirtualAlloc(0, 32, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
     u8 *p = (u8 *)at; DWORD old;
     memcpy(t, p, n);
-    if (at == FN_BOARD_UPDATE) {
+    if (at == game->board_update) {
         u32 dst = at + 8 + *(int *)(p + 4);
         *(int *)(t + 4) = (int)(dst - ((u32)t + 8));
     }
@@ -511,7 +530,7 @@ static float last_aim = 1e9f; static int aim_tick;
 static int online(char *l) { return enabled && connected && duel(l); }
 
 static void send_snapshot(u8 type, u32 seq) {
-    DataWriter *w = ((GetSyncPoint_t)FN_GETSYNCPOINT)(board());
+    DataWriter *w = ((GetSyncPoint_t)game->get_syncpoint)(board());
     if (!w) return;
     u32 len = 4 + w->pos; u8 *buf = malloc(len);
     memcpy(buf, &seq, 4); memcpy(buf + 4, w->mem, w->pos);
@@ -525,8 +544,8 @@ static void send_snapshot(u8 type, u32 seq) {
 
 static int apply_snapshot(Msg *m) {
     DataWriter w = {0};
-    w.vtbl = (void *)DATAWRITER_VTBL; w.mem = m->data + 4; w.pos = w.len = m->len - 4;
-    char ok = ((SetSyncPoint_t)FN_SETSYNCPOINT)(board(), &w, 0);
+    w.vtbl = (void *)game->datawriter_vtbl; w.mem = m->data + 4; w.pos = w.len = m->len - 4;
+    char ok = ((SetSyncPoint_t)game->set_syncpoint)(board(), &w, 0);
     logf_("applicato %s (%u byte) ok=%d", m->type == M_SNAP ? "SNAP" : "SHOT", m->len - 4, ok);
     return ok;
 }
@@ -605,7 +624,7 @@ static void process_messages(char *l) {
         case M_AIM:
             if (online(l) && cur(l) != me && st(l) == ST_PRESHOT && m->len >= 4) {
                 float a; memcpy(&a, m->data, 4);
-                if (a == a && a > -3.2f && a < 3.2f) ((SetGunAngle_t)FN_SETGUNANGLE)(l, a);
+                if (a == a && a > -3.2f && a < 3.2f) ((SetGunAngle_t)game->set_gun_angle)(l, a);
             }
             break;
         }
@@ -739,39 +758,38 @@ static void config(void) {
     me = is_host ? 0 : 1;
 }
 
-static DWORD WINAPI warn_thread(LPVOID msg) {
-    MessageBoxA(0, (const char *)msg, "Peggle Online", MB_ICONWARNING | MB_TOPMOST);
-    return 0;
-}
-
 BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID r) {
     if (reason != DLL_PROCESS_ATTACH) return TRUE;
-    // only touch the exact game build the addresses are for (hash of the whole exe)
     char exe[MAX_PATH], hex[65] = "";
-    GetModuleFileNameA(0, exe, MAX_PATH);
-    if (!sha256_file(exe, hex) || strcmp(hex, GAME_SHA256))   // e.g. 1.0.2: allowed, only noted
-        logf_("versione di Peggle diversa dalla 1.01 (%s): si prova lo stesso", hex);
+    DWORD len = GetModuleFileNameA(0, exe, MAX_PATH);
+    GameBuild build = len && len < MAX_PATH ? identify_game(exe, hex) : GAME_UNKNOWN;
+    if (build == GAME_UNKNOWN) {
+        logf_("versione di Peggle non riconosciuta (%s): mod disattivata", hex);
+        return TRUE;
+    }
+    game = &layouts[build];
+    logf_("versione di Peggle riconosciuta: %s", build == GAME_102 ? "1.0.2" : "1.01");
     config();
     logf_("mod caricata: mode=%s address=%s port=%d", enabled ? (is_host ? "host" : "join") : "off", peer_addr, port);
     if (GetPrivateProfileIntA("online", "sblocca", 0, ".\\peggle-online.ini")) {
         // Duel button lock (jge -> jmp) and PlayerInfo::IsLevelUnlocked -> true
         static const u8 duel[] = { 0xEB }, lvl[] = { 0xB0, 0x01, 0xC2, 0x08, 0x00 };
-        patch(0x004a9246, duel, sizeof duel);
-        patch(0x004036b0, lvl, sizeof lvl);
+        patch(game->duel_lock, duel, sizeof duel);
+        patch(game->level_lock, lvl, sizeof lvl);
         logf_("Duello e livelli sbloccati");
     }
     if (!enabled) return TRUE;
     InitializeCriticalSection(&qlock);
     InitializeCriticalSection(&slock);
     oev = CreateEventA(0, FALSE, FALSE, 0);
-    o_board_update = hook(FN_BOARD_UPDATE, h_board_update, 8);
-    o_logic_update = hook(FN_LOGIC_UPDATE, h_logic_update, 6);
-    o_beginshot    = hook(FN_BEGINSHOT,    h_beginshot,    6);
-    o_mousedown    = hook(FN_MOUSEDOWN,    h_mousedown,    5);
-    o_mouseup      = hook(FN_MOUSEUP,      h_mouseup,      6);
-    o_mousemove    = hook(FN_MOUSEMOVE,    h_mousemove,    10);
-    o_mousedrag    = hook(FN_MOUSEDRAG,    h_mousedrag,    6);
-    o_mousewheel   = hook(FN_MOUSEWHEEL,   h_mousewheel,   5);
+    o_board_update = hook(game->board_update, h_board_update, 8);
+    o_logic_update = hook(game->logic_update, h_logic_update, 6);
+    o_beginshot    = hook(game->beginshot,    h_beginshot,    6);
+    o_mousedown    = hook(game->mousedown,    h_mousedown,    5);
+    o_mouseup      = hook(game->mouseup,      h_mouseup,      6);
+    o_mousemove    = hook(game->mousemove,    h_mousemove,    game->mousemove_len);
+    o_mousedrag    = hook(game->mousedrag,    h_mousedrag,   game->mousedrag_len);
+    o_mousewheel   = hook(game->mousewheel,   h_mousewheel,   5);
     CloseHandle(CreateThread(0, 0, net_thread, 0, 0, 0));
     CloseHandle(CreateThread(0, 0, title_thread, 0, 0, 0));
     return TRUE;

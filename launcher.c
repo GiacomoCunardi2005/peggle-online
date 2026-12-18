@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "ntfy.h"
+#include "game_build.h"
 
 #define INI ".\\peggle-online.ini"
 enum { ID_HOST = 1, ID_JOIN, ID_SOLO, ID_CODE };
@@ -120,40 +121,39 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE prev, LPSTR args, int show) {
         return 1;
     }
     char hex[65] = "";
-    // versions other than 1.01 (e.g. 1.0.2) are allowed: only noted in the log
-    if (!sha256_file("PeggleGame.exe", hex) || strcmp(hex, GAME_SHA256)) {
-        FILE *lg = fopen("peggle-online.log", "a");
-        if (lg) fprintf(lg, "finestrella: versione di Peggle diversa dalla 1.01 (%s), si prova lo stesso\n", hex), fclose(lg);
-    }
-    int known = 1;
-    WNDCLASSA wc = {0}; wc.lpfnWndProc = proc; wc.hInstance = hi; wc.lpszClassName = "PeggleOnline";
-    wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1); wc.hCursor = LoadCursor(0, IDC_ARROW);
-    RegisterClassA(&wc);
-    RECT r = { 0, 0, 300, 230 };
-    AdjustWindowRect(&r, WS_CAPTION | WS_SYSMENU, FALSE);
-    int ww = r.right - r.left, wh = r.bottom - r.top;
-    HWND w = 0;
-    if (known) {
-    w = win = CreateWindowA("PeggleOnline", "Peggle Online", WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
-                           (GetSystemMetrics(SM_CXSCREEN) - ww) / 2, (GetSystemMetrics(SM_CYSCREEN) - wh) / 2, ww, wh, 0, 0, hi, 0);
-    status_txt = ctl(w, "STATIC", "Duello online con un amico", 0, 20, 14, 260, 18, 0);
-    buttons[0] = ctl(w, "BUTTON", "Ospita una partita (ti do un codice)", BS_PUSHBUTTON, 20, 40, 260, 32, ID_HOST);
-    ctl(w, "STATIC", "Codice dell'amico:", 0, 20, 92, 110, 18, 0);
-    edit = ctl(w, "EDIT", "", ES_NUMBER | ES_CENTER, 130, 88, 60, 24, ID_CODE);
-    SendMessageA(edit, EM_LIMITTEXT, 4, 0);
-    buttons[1] = ctl(w, "BUTTON", "Unisciti", BS_PUSHBUTTON, 200, 86, 80, 28, ID_JOIN);
-    buttons[2] = ctl(w, "BUTTON", "Gioca da solo", BS_PUSHBUTTON, 20, 140, 260, 32, ID_SOLO);
-    ctl(w, "STATIC", "Poi in Peggle: Duello -> Play a Friend", 0, 20, 190, 260, 18, 0);
-    SetForegroundWindow(w);
+    if (identify_game("PeggleGame.exe", hex) == GAME_UNKNOWN) {
+        MessageBoxA(0, "Versione di Peggle non riconosciuta. Il gioco si avvia in modalita' solitaria.\n"
+                       "L'online supporta le build riconosciute di Peggle Deluxe 1.01 e 1.0.2.",
+                    "Peggle Online", MB_ICONWARNING);
+        set("mode", "off");
+        strcpy(mode, "off");
+    } else {
+        WNDCLASSA wc = {0}; wc.lpfnWndProc = proc; wc.hInstance = hi; wc.lpszClassName = "PeggleOnline";
+        wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1); wc.hCursor = LoadCursor(0, IDC_ARROW);
+        RegisterClassA(&wc);
+        RECT r = { 0, 0, 300, 230 };
+        AdjustWindowRect(&r, WS_CAPTION | WS_SYSMENU, FALSE);
+        int ww = r.right - r.left, wh = r.bottom - r.top;
+        HWND w = win = CreateWindowA("PeggleOnline", "Peggle Online", WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+                               (GetSystemMetrics(SM_CXSCREEN) - ww) / 2, (GetSystemMetrics(SM_CYSCREEN) - wh) / 2, ww, wh, 0, 0, hi, 0);
+        status_txt = ctl(w, "STATIC", "Duello online con un amico", 0, 20, 14, 260, 18, 0);
+        buttons[0] = ctl(w, "BUTTON", "Ospita una partita (ti do un codice)", BS_PUSHBUTTON, 20, 40, 260, 32, ID_HOST);
+        ctl(w, "STATIC", "Codice dell'amico:", 0, 20, 92, 110, 18, 0);
+        edit = ctl(w, "EDIT", "", ES_NUMBER | ES_CENTER, 130, 88, 60, 24, ID_CODE);
+        SendMessageA(edit, EM_LIMITTEXT, 4, 0);
+        buttons[1] = ctl(w, "BUTTON", "Unisciti", BS_PUSHBUTTON, 200, 86, 80, 28, ID_JOIN);
+        buttons[2] = ctl(w, "BUTTON", "Gioca da solo", BS_PUSHBUTTON, 20, 140, 260, 32, ID_SOLO);
+        ctl(w, "STATIC", "Poi in Peggle: Duello -> Play a Friend", 0, 20, 190, 260, 18, 0);
+        SetForegroundWindow(w);
 
-    MSG m;
-    while (GetMessageA(&m, 0, 0, 0) > 0)
-        if (!IsDialogMessageA(w, &m)) { TranslateMessage(&m); DispatchMessageA(&m); }
+        MSG m;
+        while (GetMessageA(&m, 0, 0, 0) > 0)
+            if (!IsDialogMessageA(w, &m)) { TranslateMessage(&m); DispatchMessageA(&m); }
     }
     if (!mode[0]) return 0;                 // window closed: don't start the game
 
     // online: windowed, so the status in the title bar ("PRONTO", "CONNESSIONE PERSA") is visible.
-    // The Steam build keeps its settings in Software\Steam\Peggle; the old mode is put back on exit.
+    // Both supported Steam builds use Software\Steam\Peggle. Restore the mode on exit.
     HKEY gk = 0; DWORD old_mode = 0, old_size = sizeof old_mode, zero = 0; int had_mode = 0;
     if (strcmp(mode, "off") &&
         !RegCreateKeyExA(HKEY_CURRENT_USER, "Software\\Steam\\Peggle", 0, 0, 0, KEY_QUERY_VALUE | KEY_SET_VALUE, 0, &gk, 0)) {

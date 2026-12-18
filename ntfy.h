@@ -111,21 +111,6 @@ static void random_hex(char *out, int bytes) {
     for (int i = 0; i < bytes; i++) sprintf(out + 2 * i, "%02x", b[i]);
 }
 
-// ---- the only game build the addresses are for: Peggle Deluxe 1.01 (Steam), unwrapped exe
-#define GAME_SHA256 "fb5236ffd85fae4c66378d0367d01fed4230b9d4db73d24dff754e9919177a13"
-static int sha256_file(const char *path, char hex[65]) {
-    HANDLE f = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, 0, 0);
-    if (f == INVALID_HANDLE_VALUE) return 0;
-    BCRYPT_ALG_HANDLE a; BCRYPT_HASH_HANDLE h; unsigned char d[32]; DWORD k;
-    static unsigned char buf[65536];
-    BCryptOpenAlgorithmProvider(&a, BCRYPT_SHA256_ALGORITHM, 0, 0);
-    BCryptCreateHash(a, &h, 0, 0, 0, 0, 0);
-    while (ReadFile(f, buf, sizeof buf, &k, 0) && k) BCryptHashData(h, buf, k, 0);
-    BCryptFinishHash(h, d, 32, 0);
-    BCryptDestroyHash(h); BCryptCloseAlgorithmProvider(a, 0); CloseHandle(f);
-    for (int i = 0; i < 32; i++) sprintf(hex + 2 * i, "%02x", d[i]);
-    return 1;
-}
 // ---- SPEKE: password-authenticated key exchange over the 2048-bit MODP group (RFC 3526 #14).
 // Generator from the code: g = H(code)^2 mod p (in the prime-order subgroup). Each side
 // sends g^x; both get K = g^(xy). Somebody without the code learns nothing they can test
