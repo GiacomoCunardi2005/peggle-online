@@ -97,8 +97,8 @@ static void *hook(u32 at, void *fn, int n) {
 }
 
 // ---------------------------------------------------------------- net
-enum { M_HELLO = 1, M_SNAP, M_ACK, M_SHOT, M_CLICK, M_TICK, M_DONE, M_AIM };
-#define VERSION 1
+enum { M_HELLO = 1, M_SNAP, M_ACK, M_SHOT, M_CLICK, M_TICK, M_DONE, M_AIM, M_READY };
+#define VERSION 2
 #define PORT_DEFAULT 27615
 
 static int is_host, enabled, me;          // me = my player index: host 0, guest 1
@@ -130,10 +130,29 @@ static void net_send(u8 type, const void *data, u32 len) {
 
 static void set_title(const char *status);
 
+static void enqueue(Msg *m) {
+    EnterCriticalSection(&qlock);
+    if (qtail) qtail->next = m; else qhead = m; qtail = m;
+    LeaveCriticalSection(&qlock);
+}
+// Both sides send HELLO first. A connection that does not answer with our HELLO
+// within 15 s (scanners hit public tunnel addresses too) is dropped; a valid new
+// one replaces the old (e.g. half-open after the friend's network dropped).
 static void session(SOCKET s) {
     BOOL one = TRUE; setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (char *)&one, sizeof one);
-    sock = s; connected = 1;
-    u32 v = VERSION; net_send(M_HELLO, &v, 4);
+    DWORD to = 15000; setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (char *)&to, sizeof to);
+    u8 hello[9] = { 4, 0, 0, 0, M_HELLO }; u32 v = VERSION; memcpy(hello + 5, &v, 4);
+    u8 rh[9]; u32 rv = 0;
+    if (!send_all(s, hello, 9) || !recv_all(s, rh, 9) || memcmp(rh, hello, 5)) { closesocket(s); return; }
+    memcpy(&rv, rh + 5, 4);
+    if (rv != VERSION) { set_title("ERRORE: versioni della mod diverse, reinstallate entrambi"); closesocket(s); return; }
+    to = 0; setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (char *)&to, sizeof to);
+    EnterCriticalSection(&slock);
+    SOCKET old = sock; sock = s; connected = 1;
+    LeaveCriticalSection(&slock);
+    if (old != INVALID_SOCKET) shutdown(old, SD_BOTH);
+    Msg *hm = malloc(sizeof(Msg) + 4); hm->next = 0; hm->type = M_HELLO; hm->len = 4; memcpy(hm->data, &rv, 4);
+    enqueue(hm);
     set_title(is_host ? "amico connesso" : "connesso all'host");
     for (;;) {
         u8 h[5]; u32 len;
@@ -142,13 +161,14 @@ static void session(SOCKET s) {
         if (len > (64u << 20)) break;
         Msg *m = malloc(sizeof(Msg) + len); m->next = 0; m->type = h[4]; m->len = len;
         if (len && !recv_all(s, m->data, len)) { free(m); break; }
-        EnterCriticalSection(&qlock);
-        if (qtail) qtail->next = m; else qhead = m; qtail = m;
-        LeaveCriticalSection(&qlock);
+        enqueue(m);
     }
-    EnterCriticalSection(&slock); connected = 0; sock = INVALID_SOCKET; LeaveCriticalSection(&slock);
+    EnterCriticalSection(&slock);
+    int current = sock == s;
+    if (current) { connected = 0; sock = INVALID_SOCKET; }
+    LeaveCriticalSection(&slock);
     closesocket(s);
-    set_title(is_host ? "amico disconnesso, in attesa..." : "disconnesso, riconnessione...");
+    if (current) set_title(is_host ? "amico disconnesso, in attesa..." : "disconnesso, riconnessione...");
 }
 
 int upnp_map(int port, char *ext_ip, int ext_len);   // upnp.cpp
@@ -160,7 +180,8 @@ int upnp_map(int port, char *ext_ip, int ext_len);   // upnp.cpp
 // empty, to the one it finds in the clipboard. A job object kills it with the game.
 static int have_cf;
 static HANDLE cf_job;
-static char tunnel_host[128];
+static char tunnel_host[128], code[8];
+#include "ntfy.h"
 
 static HANDLE cf_spawn(const char *args) {
     if (!cf_job) {
@@ -185,8 +206,10 @@ static HANDLE cf_spawn(const char *args) {
 
 // first "xxx.trycloudflare.com" hostname in txt, without https:// or path
 static int find_tunnel(const char *txt, char *out, int n) {
-    const char *e = strstr(txt, ".trycloudflare.com"), *b = e;
+    const char *e = 0, *q = txt, *b;
+    while ((q = strstr(q, ".trycloudflare.com"))) e = q++;
     if (!e) return 0;
+    b = e;
     while (b > txt && (isalnum((u8)b[-1]) || b[-1] == '-')) b--;
     snprintf(out, n, "%.*s.trycloudflare.com", (int)(e - b), b);
     return e > b;
@@ -213,7 +236,8 @@ static void clipboard_set(const char *s) {
 
 static void host_waiting(void) {
     char msg[200];
-    if (tunnel_host[0]) snprintf(msg, sizeof msg, "in attesa dell'amico - indirizzo da mandargli (gia' copiato): %s", tunnel_host);
+    if (code[0])        snprintf(msg, sizeof msg, "codice per l'amico: %s - %s", code, tunnel_host[0] ? "in attesa dell'amico" : "apertura del tunnel...");
+    else if (tunnel_host[0]) snprintf(msg, sizeof msg, "in attesa dell'amico - indirizzo da mandargli (gia' copiato): %s", tunnel_host);
     else if (have_cf)   snprintf(msg, sizeof msg, "apertura del tunnel Cloudflare...");
     else                snprintf(msg, sizeof msg, "in attesa dell'amico sulla porta %d", port);
     set_title(msg);
@@ -228,7 +252,19 @@ static DWORD WINAPI host_tunnel_thread(LPVOID unused) {
         find_tunnel(buf, tunnel_host, sizeof tunnel_host);
     }
     if (!tunnel_host[0]) { set_title("ERRORE: tunnel Cloudflare non partito (vedi cloudflared.log)"); return 0; }
-    clipboard_set(tunnel_host);
+    if (code[0]) {   // publish the address under the code, once the name resolves
+        for (int i = 0; i < 40 && !dns_ready(tunnel_host); i++) Sleep(3000);
+        int ok = 0;
+        for (int i = 0; i < 5 && !(ok = ntfy(code, tunnel_host, 0, 0) >= 0); i++) Sleep(3000);
+        logf_("pubblicato indirizzo per il codice %s: %s", code, ok ? "ok" : "ERRORE");
+        if (!ok) set_title("ERRORE: non riesco a pubblicare il codice (ntfy.sh)");
+    } else clipboard_set(tunnel_host);
+    if (!connected) host_waiting();
+    return 0;
+}
+
+static DWORD WINAPI host_session(LPVOID s) {
+    session((SOCKET)s);
     if (!connected) host_waiting();
     return 0;
 }
@@ -238,7 +274,7 @@ static DWORD WINAPI net_thread(LPVOID unused) {
     if (is_host) {
         SOCKET ls = socket(AF_INET, SOCK_STREAM, 0);
         struct sockaddr_in a = {0}; a.sin_family = AF_INET; a.sin_port = htons(port); a.sin_addr.s_addr = INADDR_ANY;
-        if (bind(ls, (struct sockaddr *)&a, sizeof a) || listen(ls, 1)) {
+        if (bind(ls, (struct sockaddr *)&a, sizeof a) || listen(ls, 4)) {
             logf_("bind/listen sulla porta %d fallito (%d)", port, WSAGetLastError());
             set_title("ERRORE: porta occupata");
             return 0;
@@ -255,7 +291,7 @@ static DWORD WINAPI net_thread(LPVOID unused) {
                 snprintf(msg, sizeof msg, "in attesa dell'amico sulla porta %d (UPnP non disponibile: apri la porta TCP sul router)", port);
             set_title(msg);
         }
-        for (;;) { SOCKET s = accept(ls, 0, 0); if (s != INVALID_SOCKET) { session(s); host_waiting(); } }
+        for (;;) { SOCKET s = accept(ls, 0, 0); if (s != INVALID_SOCKET) CreateThread(0, 0, host_session, (LPVOID)s, 0, 0); }
     }
     HANDLE access = 0; char want[128], clip[512];
     set_title("connessione all'host...");
@@ -264,11 +300,19 @@ static DWORD WINAPI net_thread(LPVOID unused) {
         if (have_cf && (!peer_addr[0] || strstr(peer_addr, "trycloudflare.com"))) {
             // tunnel: (re)start cloudflared access for the address in the ini or in the clipboard
             if (peer_addr[0]) find_tunnel(peer_addr, want, sizeof want);
-            else { clipboard_get(clip, sizeof clip); if (!find_tunnel(clip, want, sizeof want)) want[0] = 0; }
+            else if (code[0]) {   // look the code up; re-check while not connected (host may restart)
+                static char resp[16384];
+                if (ntfy(code, 0, resp, sizeof resp) < 0 || !find_tunnel(resp, want, sizeof want)) want[0] = 0;
+            } else { clipboard_get(clip, sizeof clip); if (!find_tunnel(clip, want, sizeof want)) want[0] = 0; }
             if (!want[0]) {
                 static int asked;
-                if (!tunnel_host[0] && !asked++) set_title("copia l'indirizzo ....trycloudflare.com che ti ha mandato l'amico");
-                Sleep(1000); continue;
+                if (!tunnel_host[0] && !asked++) {
+                    char m[120];
+                    if (code[0]) snprintf(m, sizeof m, "cerco la partita con codice %s (l'host deve aver avviato il gioco)...", code);
+                    else snprintf(m, sizeof m, "copia l'indirizzo ....trycloudflare.com che ti ha mandato l'amico");
+                    set_title(m);
+                }
+                Sleep(code[0] ? 4000 : 1000); continue;
             }
             if (strcmp(want, tunnel_host)) {
                 if (access) { TerminateProcess(access, 0); CloseHandle(access); }
@@ -353,8 +397,12 @@ static void process_messages(char *l) {
         case M_HELLO: {
             u32 v = 0; if (m->len >= 4) memcpy(&v, m->data, 4);
             if (v != VERSION) set_title("ERRORE: versioni della mod diverse");
-            if (is_host && duel(l) && st(l) == ST_PRESHOT && !following) send_snapshot(M_SNAP, ++snap_seq);
+            // new friend: the host may not shoot until the guest has acked a fresh snapshot
+            if (is_host) { ++snap_seq; if (duel(l) && st(l) == ST_PRESHOT && !following) send_snapshot(M_SNAP, snap_seq); }
             break; }
+        case M_READY:   // guest entered the Duel (maybe much later): send it the current turn
+            if (is_host && duel(l) && st(l) == ST_PRESHOT && !following && !shooting) send_snapshot(M_SNAP, ++snap_seq);
+            break;
         case M_SNAP:
             if (!is_host) { if (pending_snap) free(pending_snap); pending_snap = m; keep = 1; synced = 0; }
             break;
@@ -389,6 +437,9 @@ static void __fastcall h_board_update(char *self, void *edx) {
         if (apply_snapshot(pending_snap)) { synced = 1; net_send(M_ACK, &seq, 4); }
         free(pending_snap); pending_snap = 0;
     }
+    // guest waiting in the Duel without the host's turn: ask for it (about once a second)
+    static int ready_tick;
+    if (!is_host && !synced && !pending_snap && !following && st(l) == ST_PRESHOT && ++ready_tick % 60 == 0) net_send(M_READY, 0, 0);
     // watcher: never run ahead of the shooter (one Board::Update can do ~10 steps)
     if (following && !remote_done && step + 12 > remote_step) return;
 
@@ -485,6 +536,7 @@ static void config(void) {
     const char *ini = ".\\peggle-online.ini";
     GetPrivateProfileStringA("online", "mode", "off", mode, sizeof mode, ini);
     GetPrivateProfileStringA("online", "address", "", peer_addr, sizeof peer_addr, ini);
+    GetPrivateProfileStringA("online", "code", "", code, sizeof code, ini);
     have_cf = GetPrivateProfileIntA("online", "tunnel", 1, ini) && GetFileAttributesA("cloudflared.exe") != INVALID_FILE_ATTRIBUTES;
     port = GetPrivateProfileIntA("online", "port", PORT_DEFAULT, ini);
     if (GetEnvironmentVariableA("PEGGLE_ONLINE_MODE", buf, sizeof mode)) strcpy(mode, buf);

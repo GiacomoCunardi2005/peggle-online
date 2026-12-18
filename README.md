@@ -1,61 +1,45 @@
 # Peggle Online
 
-Gioca il **Duello** di Peggle Deluxe (Steam) con un amico su un'altra rete.
-Non serve aprire porte sul router: la mod apre da sola un tunnel Cloudflare all'avvio del gioco.
+Gioca il **Duello** di Peggle Deluxe (Steam) con un amico, anche su un'altra rete.
+Per collegarvi vi scambiate solo un **codice di 4 cifre**. Niente porte da aprire sul router, niente account.
 
-## Installazione: un comando
+## 1. Installa (una volta, tutti e due)
 
-Chi **ospita** la partita (host):
+**Windows:** scarica [Installa-Peggle-Online.cmd](https://github.com/GiacomoCunardi2005/peggle-online/releases/latest/download/Installa-Peggle-Online.cmd)
+e aprilo con doppio clic. Se Windows dice "PC protetto", clicca *Ulteriori informazioni* → *Esegui comunque*.
 
-**Windows** (PowerShell):
-```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/main/install.ps1))) host
-```
-**Linux** (Steam + Proton):
+**Linux** (Steam + Proton), incolla nel terminale:
 ```bash
-curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/main/install.sh | bash -s -- host
+curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/main/install.sh | bash
 ```
 
-Chi **si collega** (ospite): stesso comando con `join` al posto di `host`.
+## 2. Gioca
+1. Avvia Peggle da Steam come sempre: si apre una finestrella **Peggle Online**.
+2. Chi ospita clicca **Ospita una partita** e legge il codice (es. `4821`) all'amico.
+3. L'amico scrive il codice e clicca **Unisciti**.
+4. Tutti e due: **Duello → Play a Friend → Play Now**.
 
-Per tornare al gioco normale: stesso comando con `off`.
+Non serve fare le cose nello stesso momento: l'amico può entrare anche minuti dopo, e chi
+entra per ultimo si ritrova la partita dell'altro (stesso livello, pioli, personaggi, punteggi).
+Mentre tira l'avversario vedi la sua mira e il suo tiro in diretta; il tuo cannone è bloccato.
 
-## Come si gioca
-1. L'host avvia Peggle da Steam. Il titolo della finestra mostra un indirizzo
-   `qualcosa.trycloudflare.com`, già copiato negli appunti: mandalo all'amico (chat, WhatsApp…).
-2. L'ospite **copia** quell'indirizzo e avvia Peggle: il gioco lo legge dagli appunti e si collega.
-   Il titolo della finestra dice "connesso all'host".
-3. Entrambi: **Duello → Play a Friend → Play Now**. L'ospite si sincronizza da solo con la
-   partita dell'host (livello, pioli, personaggi).
-4. Mentre gioca l'avversario vedi la sua mira e il suo tiro in diretta; il tuo cannone è bloccato.
+Per giocare da soli c'è il pulsante **Gioca da solo**. Il Duello è già sbloccato anche senza
+aver finito lo Stage 1.
 
-L'indirizzo cambia ogni volta che l'host riavvia il gioco.
+**Togliere la mod:** Steam → Peggle → Proprietà → File installati → *Verifica integrità dei file*.
 
-## Cosa fa l'installer
-Nella cartella del gioco:
-- rinomina `bass.dll` in `bass_orig.dll` e mette la `bass.dll` della mod, che inoltra tutto all'originale;
-- scarica `cloudflared.exe` dalle release ufficiali di Cloudflare;
-- sostituisce `Peggle.exe` con il gioco contenuto al suo interno, senza il launcher DRM che su Proton
-  resta su schermo nero (l'originale resta in `Peggle_steam.exe`);
-- scrive `peggle-online.ini` con `sblocca=1`, che sblocca il Duello senza finire lo Stage 1.
+## Come funziona
+- Chi ospita apre un tunnel Cloudflare gratuito (`cloudflared.exe`, avviato e chiuso col gioco):
+  la connessione è peer-to-peer attraverso Cloudflare, senza server nostri.
+- L'indirizzo del tunnel viene pubblicato su [ntfy.sh](https://ntfy.sh) sotto il codice; il gioco
+  dell'amico lo legge da lì. Il codice vale ~12 ore.
+- La partita resta identica perché a ogni turno l'host manda lo stato completo e ogni tiro
+  viene rigiocato in modo deterministico. Dettagli in [PIANO.md](PIANO.md).
 
-Se l'installer non trova il gioco: aggiungi `-PeggleDir "C:\percorso\Peggle Deluxe"` (Windows) oppure
-esegui `PEGGLE_DIR="/percorso/Peggle Deluxe"` prima di `bash` (Linux).
-
-## peggle-online.ini
-```ini
-[online]
-; host, join oppure off
-mode=host
-; join: indirizzo dell'host (vuoto = dagli appunti; anche un IP, se avete una VPN o una porta aperta)
-address=
-port=27615
-sblocca=1
-; 0 = niente Cloudflare: l'host usa UPnP o una porta TCP aperta a mano
-tunnel=1
-```
 Problemi? Guarda `peggle-online.log` e `cloudflared.log` nella cartella del gioco.
 
-## Compilare
-`build.sh` (serve `winegcc` di Wine). Codice: `mod.c` (sincronizzazione, hook, tunnel), `upnp.cpp`,
-`bass.spec` (inoltro delle funzioni BASS). Solo Peggle Deluxe 1.01 di Steam.
+## File
+- `launcher.c` → `PeggleLauncher.exe`, installato come `Peggle.exe` (la finestrella).
+- `mod.c`, `ntfy.h`, `upnp.cpp`, `bass.spec` → `bass.dll`, la mod (inoltra tutto alla `bass_orig.dll` originale).
+- `install.sh`, `install.ps1`, `Installa-Peggle-Online.cmd`: installer.
+- `build.sh`: compila tutto con `winegcc` (Wine ≥ 9). Solo Peggle Deluxe 1.01 di Steam.

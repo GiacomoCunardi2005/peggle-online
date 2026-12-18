@@ -1,13 +1,10 @@
 #!/usr/bin/env bash
 # Peggle Online - installa la mod su Linux (Steam + Proton).
-# Uso: curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/main/install.sh | bash -s -- host
-#      ... | bash -s -- join [indirizzo.trycloudflare.com]      (senza indirizzo: lo legge dagli appunti)
-#      ... | bash -s -- off
+# Uso: curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/main/install.sh | bash
 set -euo pipefail
 RAW=${RAW:-https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/main}
 CF=${CF:-https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe}
-MODE=${1:-host}; ADDR=${2:-}
-case $MODE in host|join|off) ;; *) echo "Modalità sconosciuta: $MODE (usa host, join o off)"; exit 1;; esac
+OFF=1855906   # il gioco vero dentro il Peggle.exe di Steam
 
 G=${PEGGLE_DIR:-}
 if [ -z "$G" ]; then
@@ -18,27 +15,28 @@ if [ -z "$G" ]; then
     done < <(echo "$s"; grep -oP '"path"\s*"\K[^"]+' "$vdf")
   done
 fi
-[ -n "$G" ] && [ -f "$G/Peggle.exe" ] || { echo "Peggle Deluxe non trovato. Indica la cartella: ... | PEGGLE_DIR=\"/percorso/Peggle Deluxe\" bash -s -- $MODE"; exit 1; }
+[ -n "$G" ] && [ -f "$G/Peggle.exe" ] || { echo "Peggle Deluxe non trovato. Indica la cartella: ... | PEGGLE_DIR=\"/percorso/Peggle Deluxe\" bash"; exit 1; }
 cd "$G"; echo "Cartella del gioco: $G"
 
-# Il launcher DRM di Peggle.exe resta su schermo nero con Proton: al suo posto il gioco vero, che contiene.
-if [ ! -f Peggle_steam.exe ] && [ "$(tail -c +1855907 Peggle.exe | head -c2)" = MZ ]; then
-  mv Peggle.exe Peggle_steam.exe
-  tail -c +1855907 Peggle_steam.exe > Peggle.exe
-  echo "Peggle.exe sostituito dal gioco senza launcher (originale in Peggle_steam.exe)"
-fi
+is_steam_exe() { [ "$(tail -c +$((OFF + 1)) "$1" 2>/dev/null | head -c2)" = MZ ]; }
+# Peggle.exe di Steam (launcher DRM, schermo nero con Proton) -> Peggle_steam.exe; il gioco vero -> PeggleGame.exe
+if is_steam_exe Peggle.exe; then mv -f Peggle.exe Peggle_steam.exe; fi
+is_steam_exe Peggle_steam.exe || { echo "Peggle.exe originale non riconosciuto: serve Peggle Deluxe 1.01 di Steam."; exit 1; }
+tail -c +$((OFF + 1)) Peggle_steam.exe > PeggleGame.exe
 
 [ -f bass_orig.dll ] || mv bass.dll bass_orig.dll
 curl -fsSL "$RAW/bass.dll" -o bass.dll.new && mv bass.dll.new bass.dll
+# Steam avvia Peggle.exe: ora e' la finestrella Ospita / Unisciti / Gioca da solo
+curl -fsSL "$RAW/PeggleLauncher.exe" -o Peggle.exe.new && mv Peggle.exe.new Peggle.exe
 if [ ! -f cloudflared.exe ]; then
   echo "Scarico cloudflared (tunnel Cloudflare, ~55 MB)..."
   curl -fsSL "$CF" -o cloudflared.exe.new && mv cloudflared.exe.new cloudflared.exe
 fi
-
-printf '[online]\n; off = gioco normale, host = ospiti tu, join = ti colleghi a un amico\nmode=%s\n; join: indirizzo ...trycloudflare.com dell'"'"'amico (vuoto = lo prende dagli appunti)\naddress=%s\nport=27615\n; 1 = Duello e livelli sbloccati senza finire lo Stage 1\nsblocca=1\n' "$MODE" "$ADDR" > peggle-online.ini
+[ -f peggle-online.ini ] || printf '[online]\nsblocca=1\n' > peggle-online.ini
 
 echo
-echo "Fatto (modalità: $MODE). Avvia Peggle da Steam."
-[ "$MODE" = host ] && echo "Il titolo della finestra mostra l'indirizzo da mandare all'amico (è già negli appunti)."
-[ "$MODE" = join ] && [ -z "$ADDR" ] && echo "Copia l'indirizzo ...trycloudflare.com che ti manda l'amico: il gioco lo legge dagli appunti."
+echo "Fatto! Avvia Peggle da Steam: si apre una finestrella."
+echo "  Chi ospita clicca 'Ospita' e da' il codice di 4 cifre all'amico."
+echo "  L'amico scrive il codice e clicca 'Unisciti'."
 echo "Poi entrambi: Duello -> Play a Friend -> Play Now."
+echo "Per togliere la mod: Steam -> Peggle -> Proprieta' -> File installati -> Verifica integrita'."
