@@ -107,5 +107,5 @@ sequenceDiagram
         O->>H: conferma: stesso risultato
         H->>O: nuovo stato completo
     end
-    Note over H,O: connessione persa → pausa su entrambi;<br/>al ritorno il tiro interrotto riparte dall'inizio
+    Note over H,O: connessione persa → pausa su entrambi,<br/>al ritorno il tiro interrotto riparte dall'inizio
 ```
