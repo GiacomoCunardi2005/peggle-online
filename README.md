@@ -10,7 +10,7 @@ e aprilo con doppio clic. Se Windows dice "PC protetto", clicca *Ulteriori infor
 
 **Linux** (Steam + Proton), incolla nel terminale:
 ```bash
-curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v3.7/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v3.8/install.sh | bash
 ```
 
 ## 2. Gioca
@@ -34,8 +34,9 @@ sui due PC e si riprende dallo stesso punto. Se chi stava tirando chiude il gioc
 si annulla e si riparte dall'inizio del turno. Riaprendo il gioco l'host ritrova lo stesso
 codice per 3 ore.
 
-Per giocare da soli c'è il pulsante **Gioca da solo**. Il Duello è già sbloccato anche senza
-aver finito lo Stage 1.
+Per giocare da soli c'è il pulsante **Gioca da solo**. La mod rende selezionabili i livelli
+e i dieci personaggi fin da subito. Per usare i blocchi della progressione originale,
+imposta `sblocca=0` nella sezione `[online]` di `peggle-online.ini`.
 
 **Togliere la mod:** Steam → Peggle → Proprietà → File installati → *Verifica integrità dei file*.
 
@@ -59,7 +60,10 @@ aver finito lo Stage 1.
 Su Linux, dentro Steam, la finestrella fa usare al gioco l'audio ALSA invece di PulseAudio: con PulseAudio
 Proton restava bloccato circa un minuto all'avvio ("non risponde"). Il suono passa comunque da PipeWire.
 
-Problemi? Guarda `peggle-online.log` e `cloudflared.log` nella cartella del gioco.
+Se il codice non funziona, controlla se il titolo della finestra di chi ospita dice **PRONTO**.
+Per trovare i log su entrambi i PC, apri **Steam → Peggle Deluxe → Proprietà → File
+installati → Sfoglia**. `peggle-online.log` mostra l'avvio e la connessione, mentre
+`cloudflared.log` mostra lo stato del tunnel.
 
 ## File
 - `launcher.c` → `PeggleLauncher.exe`, installato come `Peggle.exe` (la finestrella).

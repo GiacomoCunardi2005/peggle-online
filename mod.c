@@ -26,30 +26,40 @@ typedef unsigned int u32;
 
 typedef struct {
     u32 app_ptr, datawriter_vtbl;
+    u32 audio_backend, set_music_tempo;
     u32 board_update, logic_update, beginshot, mousedown, mouseup;
     u32 mousemove, mousedrag, mousewheel;
     u32 get_syncpoint, set_syncpoint, set_gun_angle;
-    u32 duel_lock, level_lock;
+    u32 duel_lock, level_lock, level_picker_lock, challenge_lock;
+    u32 character_progress, character_limit, random_character_progress;
     int mousemove_len, mousedrag_len;
 } GameLayout;
 
 static const GameLayout layouts[] = {
     [GAME_101] = {
         .app_ptr = 0x00687394, .datawriter_vtbl = 0x0060db08,
+        .audio_backend = 0x006874cc, .set_music_tempo = 0x0054b210,
         .board_update = 0x00410e10, .logic_update = 0x004730d0, .beginshot = 0x0046ac70,
         .mousedown = 0x00472810, .mouseup = 0x0045ebb0, .mousemove = 0x0043d5d0,
         .mousedrag = 0x0043d620, .mousewheel = 0x0043d6a0,
         .get_syncpoint = 0x004249c0, .set_syncpoint = 0x00424a70, .set_gun_angle = 0x00436fd0,
         .duel_lock = 0x004a9246, .level_lock = 0x004036b0,
+        .level_picker_lock = 0x00493635, .challenge_lock = 0x004a92fd,
+        .character_progress = 0x004b2d44,
+        .character_limit = 0x00405e30, .random_character_progress = 0x0040f607,
         .mousemove_len = 10, .mousedrag_len = 6,
     },
     [GAME_102] = {
         .app_ptr = 0x0066344c, .datawriter_vtbl = 0x005fde6c,
+        .audio_backend = 0x006645b4, .set_music_tempo = 0x0054a2e0,
         .board_update = 0x00410540, .logic_update = 0x004737e0, .beginshot = 0x0046a4f0,
         .mousedown = 0x00472f70, .mouseup = 0x0045e4c0, .mousemove = 0x0043d020,
         .mousedrag = 0x0043d070, .mousewheel = 0x0043d0f0,
         .get_syncpoint = 0x004251c0, .set_syncpoint = 0x00425270, .set_gun_angle = 0x00437840,
         .duel_lock = 0x004ab77d, .level_lock = 0x004035a0,
+        .level_picker_lock = 0x00492a75, .challenge_lock = 0x004ab873,
+        .character_progress = 0x004b7f48,
+        .character_limit = 0x00405b70, .random_character_progress = 0x0040eb02,
         .mousemove_len = 7, .mousedrag_len = 10,
     },
 };
@@ -68,6 +78,7 @@ typedef char  (__thiscall *MouseWheel_t)(void *, int);
 typedef DataWriter *(__thiscall *GetSyncPoint_t)(void *);
 typedef char  (__thiscall *SetSyncPoint_t)(void *, DataWriter *, char);
 typedef void  (__thiscall *SetGunAngle_t)(void *, float);
+typedef void  (__thiscall *SetMusicTempo_t)(void *, double);
 
 static Void_t       o_board_update, o_logic_update;
 static BeginShot_t  o_beginshot;
@@ -75,6 +86,7 @@ static MouseDown_t  o_mousedown;
 static MouseUp_t    o_mouseup;
 static MouseXY_t    o_mousemove, o_mousedrag;
 static MouseWheel_t o_mousewheel;
+static SetMusicTempo_t o_set_music_tempo;
 
 static char *board(void) { char *app = *(char **)game->app_ptr; return app ? *(char **)(app + APP_BOARD) : 0; }
 static int  st(char *l)  { return *(int *)(l + LOGIC_STATE); }
@@ -92,9 +104,10 @@ static void logf_(const char *fmt, ...) {
 // ---------------------------------------------------------------- hooks
 static void patch(u32 at, const u8 *b, int n) {
     DWORD old;
-    VirtualProtect((void *)at, n, PAGE_EXECUTE_READWRITE, &old);
+    if (!VirtualProtect((void *)at, n, PAGE_EXECUTE_READWRITE, &old)) return;
     memcpy((void *)at, b, n);
     VirtualProtect((void *)at, n, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), (void *)at, n);
 }
 
 // 5-byte jmp detour. n = whole prologue instructions moved to the trampoline,
@@ -114,6 +127,16 @@ static void *hook(u32 at, void *fn, int n) {
     VirtualProtect(p, n, old, &old);
     FlushInstructionCache(GetCurrentProcess(), p, n);
     return t;
+}
+
+// The original tempo setter dereferences the shared BASS instance unconditionally.
+static void __fastcall h_set_music_tempo(void *self, void *edx, double tempo) {
+    if (*(void *volatile *)game->audio_backend) {
+        o_set_music_tempo(self, tempo);
+    } else {
+        static LONG logged;
+        if (!InterlockedExchange(&logged, 1)) logf_("BASS non disponibile: cambio di tempo saltato");
+    }
 }
 
 // ---------------------------------------------------------------- net
@@ -303,6 +326,10 @@ static HANDLE cf_spawn(const char *args) {
     }
     SECURITY_ATTRIBUTES sa = { sizeof sa, 0, TRUE };
     HANDLE f = CreateFileA("cloudflared.log", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, CREATE_ALWAYS, 0, 0);
+    if (f == INVALID_HANDLE_VALUE) {
+        logf_("impossibile aprire cloudflared.log (%lu)", GetLastError());
+        return 0;
+    }
     STARTUPINFOA si = { sizeof si }; si.dwFlags = STARTF_USESTDHANDLES; si.hStdOutput = si.hStdError = f;
     PROCESS_INFORMATION pi; char cmd[400];
     snprintf(cmd, sizeof cmd, "cloudflared.exe %s", args);
@@ -345,11 +372,12 @@ static void clipboard_set(const char *s) {
     CloseClipboard();
 }
 
-static int publish_err, published;
+static int publish_err, published, waiting_dns;
 static const char *cf_err;
 static void host_waiting(void) {
     char msg[200];
     if (cf_err)         snprintf(msg, sizeof msg, "%s", cf_err);
+    else if (waiting_dns) snprintf(msg, sizeof msg, "codice %s: attendo il DNS del tunnel Cloudflare...", code);
     else if (publish_err) snprintf(msg, sizeof msg, "ERRORE: il codice %s non e' ancora pubblicato (internet / ntfy.sh?), riprovo...", code);
     else if (code[0])        snprintf(msg, sizeof msg, "codice per l'amico: %s - %s", code, published ? "PRONTO, in attesa dell'amico" : "preparazione (circa 30 s)...");
     else if (tunnel_host[0]) snprintf(msg, sizeof msg, "in attesa dell'amico - indirizzo da mandargli (gia' copiato): %s", tunnel_host);
@@ -364,7 +392,7 @@ static DWORD WINAPI host_tunnel_thread(LPVOID unused) {
     char buf[8192], args[100];
     snprintf(args, sizeof args, "tunnel --no-autoupdate --url tcp://localhost:%d", port);
     for (;;) {
-        tunnel_host[0] = 0; published = 0;
+        tunnel_host[0] = 0; published = 0; publish_err = 0;
         HANDLE cf = cf_spawn(args);
         for (int i = 0; cf && i < 90 && !tunnel_host[0] && WaitForSingleObject(cf, 1000) == WAIT_TIMEOUT; i++) {
             FILE *f = fopen("cloudflared.log", "rb"); if (!f) continue;
@@ -385,18 +413,40 @@ static DWORD WINAPI host_tunnel_thread(LPVOID unused) {
             WaitForSingleObject(cf, INFINITE); CloseHandle(cf); continue;
         }
         if (!connected && !lost) host_waiting();
-        // publish the address under the code once the name resolves, renew every hour
-        for (int i = 0; i < 40 && !dns_ready(tunnel_host); i++) Sleep(3000);
+        waiting_dns = 1;
+        if (!connected && !lost) host_waiting();
+        int resolved = 0;
+        for (int i = 0; i < 30 && WaitForSingleObject(cf, 0) == WAIT_TIMEOUT; i++) {
+            if (dns_ready(tunnel_host)) { resolved = 1; break; }
+            if (WaitForSingleObject(cf, 3000) != WAIT_TIMEOUT) break;
+        }
+        waiting_dns = 0;
+        if (!resolved) {
+            logf_("il DNS del tunnel non e' pronto: apro un nuovo tunnel");
+            TerminateProcess(cf, 1);
+            CloseHandle(cf);
+            Sleep(3000);
+            continue;
+        }
+
+        // Publish only a resolvable tunnel. Refresh the address every hour.
         char body[200]; snprintf(body, sizeof body, "T %s %s", hostid, tunnel_host);
-        do {
-            while (ntfy(code, body, 0, 0) < 0) {   // keep trying, with the error on screen
+        while (WaitForSingleObject(cf, 0) == WAIT_TIMEOUT) {
+            if (ntfy(code, body, 0, 0) < 0) {
                 publish_err = 1;
                 if (!connected && !lost) host_waiting();
                 logf_("pubblicazione del codice fallita, riprovo");
                 if (WaitForSingleObject(cf, 10000) != WAIT_TIMEOUT) break;
+                continue;
             }
-            if (publish_err || !published) { publish_err = 0; published = 1; logf_("pubblicato indirizzo per il codice %s", code); if (!connected && !lost) host_waiting(); }
-        } while (WaitForSingleObject(cf, 3600 * 1000) == WAIT_TIMEOUT);
+            if (publish_err || !published) {
+                publish_err = 0;
+                published = 1;
+                logf_("pubblicato indirizzo per il codice %s", code);
+                if (!connected && !lost) host_waiting();
+            }
+            if (WaitForSingleObject(cf, 3600 * 1000) != WAIT_TIMEOUT) break;
+        }
         logf_("cloudflared terminato: riavvio il tunnel");
         CloseHandle(cf);
     }
@@ -771,13 +821,25 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID r) {
     logf_("versione di Peggle riconosciuta: %s", build == GAME_102 ? "1.0.2" : "1.01");
     config();
     logf_("mod caricata: mode=%s address=%s port=%d", enabled ? (is_host ? "host" : "join") : "off", peer_addr, port);
-    if (GetPrivateProfileIntA("online", "sblocca", 0, ".\\peggle-online.ini")) {
-        // Duel button lock (jge -> jmp) and PlayerInfo::IsLevelUnlocked -> true
-        static const u8 duel[] = { 0xEB }, lvl[] = { 0xB0, 0x01, 0xC2, 0x08, 0x00 };
-        patch(game->duel_lock, duel, sizeof duel);
-        patch(game->level_lock, lvl, sizeof lvl);
-        logf_("Duello e livelli sbloccati");
+    if (GetPrivateProfileIntA("online", "sblocca", 1, ".\\peggle-online.ini")) {
+        // Unlock the menus and character picker for the recognized Steam builds.
+        static const u8 jump[] = { 0xEB };
+        static const u8 nop_branch[] = { 0x90, 0x90 };
+        // Both the picker and its selection handler use the highest character index.
+        static const u8 last_character[] = { 0xB8, 0x09, 0x00, 0x00, 0x00, 0xC3 };
+        // Replace the Adventure stage used by the random pick. The game adds one.
+        static const u8 random_stage[] = { 0x6A, 0x09, 0x5F };
+        static const u8 level_unlocked[] = { 0xB0, 0x01, 0xC2, 0x08, 0x00 };
+        patch(game->duel_lock, jump, sizeof jump);
+        patch(game->level_lock, level_unlocked, sizeof level_unlocked);
+        patch(game->level_picker_lock, nop_branch, sizeof nop_branch);
+        patch(game->challenge_lock, nop_branch, sizeof nop_branch);
+        patch(game->character_progress, jump, sizeof jump);
+        patch(game->character_limit, last_character, sizeof last_character);
+        patch(game->random_character_progress, random_stage, sizeof random_stage);
+        logf_("Duello, Sfide, livelli e personaggi sbloccati");
     }
+    o_set_music_tempo = hook(game->set_music_tempo, h_set_music_tempo, 6);
     if (!enabled) return TRUE;
     InitializeCriticalSection(&qlock);
     InitializeCriticalSection(&slock);

@@ -37,7 +37,10 @@ static int https(const wchar_t *host, const char *p, const char *body, char *out
     MultiByteToWideChar(CP_ACP, 0, p, -1, wp, 256);
     int got = -1;
     HINTERNET s = WinHttpOpen(L"peggle-online", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, 0, 0, 0), c = 0, r = 0;
-    if (s) c = WinHttpConnect(s, host, INTERNET_DEFAULT_HTTPS_PORT, 0);
+    if (s) {
+        WinHttpSetTimeouts(s, 5000, 5000, 5000, 5000);
+        c = WinHttpConnect(s, host, INTERNET_DEFAULT_HTTPS_PORT, 0);
+    }
     if (c) r = WinHttpOpenRequest(c, body ? L"POST" : L"GET", wp, 0, 0, 0, WINHTTP_FLAG_SECURE);
     DWORD len = body ? (DWORD)strlen(body) : 0;
     if (r && WinHttpSendRequest(r, 0, 0, (void *)body, len, len, 0) && WinHttpReceiveResponse(r, 0)) {
