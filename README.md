@@ -60,3 +60,49 @@ Problemi? Guarda `peggle-online.log` e `cloudflared.log` nella cartella del gioc
 - `mod.c`, `ntfy.h`, `upnp.cpp`, `bass.spec` → `bass.dll`, la mod (inoltra tutto alla `bass_orig.dll` originale).
 - `install.sh`, `install.ps1`, `Installa-Peggle-Online.cmd`: installer.
 - `build.sh`: compila tutto con `winegcc` (Wine ≥ 9). Solo Peggle Deluxe 1.01 di Steam.
+
+## Schema
+
+Cosa parte quando avvii Peggle da Steam, e da dove passano i dati:
+
+```mermaid
+flowchart LR
+    subgraph PCH["PC di chi ospita"]
+        LH["Peggle.exe<br/>(finestrella)"] -->|avvia| GH["PeggleGame.exe<br/>+ bass.dll (mod)"]
+        GH -->|avvia| CH["cloudflared<br/>tunnel"]
+    end
+    subgraph PCO["PC dell'amico"]
+        LO["Peggle.exe<br/>(finestrella)"] -->|avvia| GO["PeggleGame.exe<br/>+ bass.dll (mod)"]
+        GO -->|avvia| CO["cloudflared<br/>access"]
+    end
+    CH <-->|TLS| CF(("Cloudflare"))
+    CO <-->|TLS| CF
+    GH -.->|"codice → indirizzo tunnel"| N[("ntfy.sh")]
+    N -.->|"legge l'indirizzo"| GO
+```
+
+Una partita, passo per passo:
+
+```mermaid
+sequenceDiagram
+    participant H as Host (mod)
+    participant N as ntfy.sh
+    participant O as Amico (mod)
+    H->>N: prenota il codice 4821
+    H->>H: apre il tunnel Cloudflare
+    H->>N: 4821 → indirizzo del tunnel
+    O->>N: cerca 4821
+    N-->>O: indirizzo del tunnel
+    O->>H: si collega attraverso Cloudflare
+    H->>O: SPEKE: chiavi dal codice
+    O->>H: prova di conoscere il codice
+    H->>O: prova di conoscerlo anche lui
+    H->>O: stato completo (livello, pioli, personaggi, punti)
+    loop ogni turno
+        Note over H,O: tira solo chi ha il turno, l'altro ha il cannone bloccato
+        H->>O: mira, tiro e click di chi tira (o viceversa)
+        O->>H: conferma: stesso risultato
+        H->>O: nuovo stato completo
+    end
+    Note over H,O: connessione persa → pausa su entrambi;<br/>al ritorno il tiro interrotto riparte dall'inizio
+```
