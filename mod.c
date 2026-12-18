@@ -98,8 +98,8 @@ static void *hook(u32 at, void *fn, int n) {
 }
 
 // ---------------------------------------------------------------- net
-enum { M_HELLO = 1, M_SNAP, M_ACK, M_SHOT, M_CLICK, M_TICK, M_DONE, M_AIM, M_READY, M_AUTH };
-#define VERSION 3
+enum { M_HELLO = 1, M_SNAP, M_ACK, M_SHOT, M_CLICK, M_TICK, M_DONE, M_AIM, M_READY, M_AUTH, M_SHOTOK, M_STATE };
+#define VERSION 4
 #define MAXMSG (1u << 20)                  // biggest message accepted (snapshots are ~8 KB)
 #define MAXQUEUE (4u << 20)                // unsent bytes before the link is declared dead
 #define PORT_DEFAULT 27615
@@ -171,33 +171,49 @@ static void enqueue(Msg *m) {
     if (qtail) qtail->next = m; else qhead = m; qtail = m;
     LeaveCriticalSection(&qlock);
 }
-static void auth_proof(char role, const u8 *from, const u8 *to, u8 out[32]) {
-    u8 m[33]; m[0] = role; memcpy(m + 1, from, 16); memcpy(m + 17, to, 16);
-    hmac256(auth_key, 32, m, 33, out);
+static limb speke_g[BN];                  // generator from the code, see ntfy.h
+static void speke_init(void) {
+    unsigned char h[256], blk[32], ctr[8] = "speke-0";
+    for (int i = 0; i < 8; i++) { ctr[6] = '0' + i; hmac256(auth_key, 32, ctr, 7, blk); memcpy(h + 32 * i, blk, 32); }
+    h[0] &= 0x7f;                          // < p
+    limb hl[BN]; unsigned char two = 2;
+    bn_from_bytes(hl, h); bn_pow(speke_g, hl, &two, 1);
 }
-// Handshake (15 s max, scanners hit public tunnel addresses too):
-//   both: HELLO(version, 16-byte random nonce)
-//   guest -> host: AUTH = HMAC(key(code), 'G' | nonce_guest | nonce_host)
-//   host checks it, then host -> guest: AUTH = HMAC(key, 'H' | nonce_host | nonce_guest)
-// The guest proves the code first, so probing the host yields nothing to brute
-// force offline; after 20 wrong proofs the host stops accepting. A valid new
+// Handshake (15 s max, scanners hit public tunnel addresses too), SPEKE:
+//   both: HELLO(version, X = g^x), g = H(code)^2 mod p
+//   both: K = Y^x, key = HMAC(K, X_guest | X_host)
+//   guest -> host: AUTH = HMAC(key, 'G'); host checks it, then host -> guest: HMAC(key, 'H')
+// Without the code nobody can compute K, and nothing seen on the wire lets an
+// attacker (posing as guest or as host) test code guesses offline: one guess per
+// connection, and after 20 wrong ones the host stops accepting. A valid new
 // connection replaces the old one (e.g. half-open after the friend's network dropped).
 static void session(SOCKET s) {
     BOOL one = TRUE; setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (char *)&one, sizeof one);
     DWORD to = 15000; setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (char *)&to, sizeof to);
     setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (char *)&to, sizeof to);
-    u8 mine[16], theirs[16], hello[25] = { 20, 0, 0, 0, M_HELLO }, rh[25];
-    BCryptGenRandom(0, mine, 16, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
-    u32 v = VERSION, rv = 0; memcpy(hello + 5, &v, 4); memcpy(hello + 9, mine, 16);
-    if (!send_all(s, hello, 25) || !recv_all(s, rh, 25) || memcmp(rh, hello, 5)) { closesocket(s); return; }
-    memcpy(&rv, rh + 5, 4); memcpy(theirs, rh + 9, 16);
+    enum { HL = 5 + 4 + 256 };
+    u8 hello[HL] = { (u8)(HL - 5), (HL - 5) >> 8, 0, 0, M_HELLO }, rh[HL], x[40];
+    u32 v = VERSION, rv = 0; memcpy(hello + 5, &v, 4);
+    limb X[BN], Y[BN], K[BN];
+    BCryptGenRandom(0, x, sizeof x, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+    bn_pow(X, speke_g, x, sizeof x); bn_to_bytes(hello + 9, X);
+    if (!send_all(s, hello, HL) || !recv_all(s, rh, 9) || memcmp(rh, hello, 5)) { closesocket(s); return; }
+    memcpy(&rv, rh + 5, 4);
     if (rv != VERSION) { set_title("ERRORE: versioni della mod diverse, reinstallate entrambi"); closesocket(s); return; }
-    u8 out[37] = { 32, 0, 0, 0, M_AUTH }, in[37], want[32];
-    auth_proof(is_host ? 'H' : 'G', mine, theirs, out + 5);
-    auth_proof(is_host ? 'G' : 'H', theirs, mine, want);
-    int ok;
-    if (is_host) ok = recv_all(s, in, 37) && !memcmp(in, out, 5) && !memcmp(in + 5, want, 32) && send_all(s, out, 37);
-    else         ok = send_all(s, out, 37) && recv_all(s, in, 37) && !memcmp(in, out, 5) && !memcmp(in + 5, want, 32);
+    if (!recv_all(s, rh + 9, 256)) { closesocket(s); return; }
+    bn_from_bytes(Y, rh + 9);
+    int ok = bn_valid(Y);
+    u8 kb[256], tr[512], key[32], out[37] = { 32, 0, 0, 0, M_AUTH }, in[37], want[32];
+    if (ok) {
+        bn_pow(K, Y, x, sizeof x); bn_to_bytes(kb, K);
+        memcpy(tr, is_host ? rh + 9 : hello + 9, 256); memcpy(tr + 256, is_host ? hello + 9 : rh + 9, 256);
+        hmac256(kb, 256, tr, 512, key);
+        hmac256(key, 32, (const u8 *)(is_host ? "H" : "G"), 1, out + 5);
+        hmac256(key, 32, (const u8 *)(is_host ? "G" : "H"), 1, want);
+        if (is_host) ok = recv_all(s, in, 37) && !memcmp(in, out, 5) && !memcmp(in + 5, want, 32) && send_all(s, out, 37);
+        else         ok = send_all(s, out, 37) && recv_all(s, in, 37) && !memcmp(in, out, 5) && !memcmp(in + 5, want, 32);
+    }
+    SecureZeroMemory(x, sizeof x); SecureZeroMemory(kb, sizeof kb);
     if (!ok) {
         if (is_host && ++auth_fail >= 20) { host_locked = 1; set_title("ERRORE: troppi tentativi con un codice sbagliato, riavvia il gioco"); }
         else if (!is_host) set_title("ERRORE: l'host non riconosce il codice, controllalo");
@@ -230,10 +246,10 @@ static void session(SOCKET s) {
     }
     EnterCriticalSection(&slock);
     int current = sid == my;
-    if (current) { connected = 0; sock = INVALID_SOCKET; free_list(ohead); ohead = otail = 0; obytes = 0; SetEvent(oev); }
+    if (current) { lost = 1; connected = 0; sock = INVALID_SOCKET; free_list(ohead); ohead = otail = 0; obytes = 0; SetEvent(oev); }
     LeaveCriticalSection(&slock);
     closesocket(s);
-    if (current) { lost = 1; set_title("CONNESSIONE PERSA - partita in pausa, riconnessione in corso..."); }
+    if (current) { set_title("CONNESSIONE PERSA - partita in pausa, riconnessione in corso..."); }
 }
 
 int upnp_map(int port, char *ext_ip, int ext_len);   // upnp.cpp
@@ -246,6 +262,18 @@ int upnp_map(int port, char *ext_ip, int ext_len);   // upnp.cpp
 static int have_cf;
 static HANDLE cf_job;
 static char tunnel_host[128], code[8], hostid[40];
+
+static int local_port;   // guest: where cloudflared access listens
+static int free_port(int from) {   // first local port nobody listens on
+    for (int p = from; p < from + 80; p += 2) {
+        SOCKET t = socket(AF_INET, SOCK_STREAM, 0);
+        struct sockaddr_in a = {0}; a.sin_family = AF_INET; a.sin_port = htons(p); a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        int ok = !bind(t, (struct sockaddr *)&a, sizeof a);
+        closesocket(t);
+        if (ok) return p;
+    }
+    return from;
+}
 
 static HANDLE cf_spawn(const char *args) {
     if (!cf_job) {
@@ -299,9 +327,11 @@ static void clipboard_set(const char *s) {
 }
 
 static int publish_err, published;
+static const char *cf_err;
 static void host_waiting(void) {
     char msg[200];
-    if (publish_err)    snprintf(msg, sizeof msg, "ERRORE: il codice %s non e' ancora pubblicato (internet / ntfy.sh?), riprovo...", code);
+    if (cf_err)         snprintf(msg, sizeof msg, "%s", cf_err);
+    else if (publish_err) snprintf(msg, sizeof msg, "ERRORE: il codice %s non e' ancora pubblicato (internet / ntfy.sh?), riprovo...", code);
     else if (code[0])        snprintf(msg, sizeof msg, "codice per l'amico: %s - %s", code, published ? "PRONTO, in attesa dell'amico" : "preparazione (circa 30 s)...");
     else if (tunnel_host[0]) snprintf(msg, sizeof msg, "in attesa dell'amico - indirizzo da mandargli (gia' copiato): %s", tunnel_host);
     else if (have_cf)   snprintf(msg, sizeof msg, "apertura del tunnel Cloudflare...");
@@ -323,11 +353,13 @@ static DWORD WINAPI host_tunnel_thread(LPVOID unused) {
             find_tunnel(buf, tunnel_host, sizeof tunnel_host);
         }
         if (!tunnel_host[0]) {
-            set_title(cf ? "ERRORE: tunnel Cloudflare non partito (internet?), riprovo..."
-                         : "ERRORE: cloudflared.exe non parte (antivirus? reinstalla), riprovo...");
+            cf_err = cf ? "ERRORE: tunnel Cloudflare non partito (internet?), riprovo..."
+                        : "ERRORE: cloudflared.exe non parte (antivirus? reinstalla), riprovo...";
+            host_waiting();
             if (cf) { TerminateProcess(cf, 1); CloseHandle(cf); }
             Sleep(10000); continue;
         }
+        cf_err = 0;
         if (!code[0]) {   // no code: hand the address over by clipboard
             clipboard_set(tunnel_host);
             if (!connected) host_waiting();
@@ -360,13 +392,21 @@ static DWORD WINAPI host_session(LPVOID s) {
 
 static DWORD WINAPI net_thread(LPVOID unused) {
     WSADATA w; WSAStartup(MAKEWORD(2, 2), &w);
-    pbkdf2(code, "peggle-online auth v3", auth_key, 32);   // slow on purpose: not in DllMain
+    pbkdf2(code, "peggle-online auth v4", auth_key, 32);   // slow on purpose: not in DllMain
+    speke_init();
     if (is_host && code[0] && !hostid[0]) random_hex(hostid, 8);
     if (is_host) {
         SOCKET ls = socket(AF_INET, SOCK_STREAM, 0);
         struct sockaddr_in a = {0}; a.sin_family = AF_INET; a.sin_port = htons(port);
         a.sin_addr.s_addr = have_cf ? htonl(INADDR_LOOPBACK) : INADDR_ANY;   // tunnel: only cloudflared may connect
-        if (bind(ls, (struct sockaddr *)&a, sizeof a) || listen(ls, 4)) {
+        // with the tunnel the port is only local: if it is taken (another program, a second
+        // copy of the game) take the next free one; cloudflared is told which
+        int tries = have_cf ? 40 : 1, bound = 0;
+        for (int i = 0; i < tries && !bound; i++) {
+            a.sin_port = htons(port + 2 * i);
+            if (!bind(ls, (struct sockaddr *)&a, sizeof a)) { bound = 1; port += 2 * i; }
+        }
+        if (!bound || listen(ls, 4)) {
             logf_("bind/listen sulla porta %d fallito (%d)", port, WSAGetLastError());
             set_title("ERRORE: porta occupata");
             return 0;
@@ -414,14 +454,15 @@ static DWORD WINAPI net_thread(LPVOID unused) {
             if (access && WaitForSingleObject(access, 0) == WAIT_OBJECT_0) tunnel_host[0] = 0;   // cloudflared died: restart it
             if (strcmp(want, tunnel_host)) {
                 if (access) { TerminateProcess(access, 0); CloseHandle(access); }
-                char args[300]; snprintf(args, sizeof args, "access tcp --hostname %s --url 127.0.0.1:%d", want, port + 1);
+                local_port = free_port(port + 1);
+                char args[300]; snprintf(args, sizeof args, "access tcp --hostname %s --url 127.0.0.1:%d", want, local_port);
                 access = cf_spawn(args);
                 if (!access) { set_title("ERRORE: cloudflared.exe non parte (antivirus? reinstalla), riprovo..."); Sleep(5000); continue; }
                 strcpy(tunnel_host, want);
                 set_title("connessione all'host tramite Cloudflare...");
                 Sleep(3000);
             }
-            target = "127.0.0.1"; tport = port + 1;
+            target = "127.0.0.1"; tport = local_port;
         }
         struct hostent *he = gethostbyname(target);
         if (he) {
@@ -442,14 +483,24 @@ static DWORD WINAPI net_thread(LPVOID unused) {
 // guest has applied it and ACKed, so every turn starts from identical state.
 
 typedef struct { u32 step; int x, y, btn; u8 kind, b1, b2, pad; } Click;   // kind 0 down, 1 up
-#define MAXCLICK 8192
 
 static int shooting;               // I fired, my shot is in progress
 static int following;              // replaying the opponent's shot
 static u32 step;                   // LogicMgr::Update calls since the shot started
 static u32 remote_step;            // shooter's last reported step
 static int remote_done;
-static Click clicks[MAXCLICK]; static int nclick, clickpos;
+static Click *clicks; static int nclick, clickpos, cap_click;          // watcher: opponent's clicks
+static Click *mine; static int nmine, cap_mine;                         // shooter: my clicks
+static Msg *shot_start;            // shooter: my SHOT message, kept until the watcher has the whole shot
+static int shot_open;              // shooter: shot not yet confirmed (M_SHOTOK) by the watcher
+static Msg *turn_snap;             // host: snapshot sent at the start of this turn
+static void push_click(Click **a, int *n, int *cap, Click c) {
+    if (*n == *cap) { *cap = *cap ? *cap * 2 : 256; *a = realloc(*a, *cap * sizeof(Click)); }
+    (*a)[(*n)++] = c;
+}
+static Msg *msg_copy(u8 type, const u8 *d, u32 len) {
+    Msg *m = malloc(sizeof(Msg) + len); m->next = 0; m->sid = 0; m->type = type; m->len = len; memcpy(m->data, d, len); return m;
+}
 static int injecting;
 static int prev_state = -1;
 static u32 snap_seq, ack_seq;      // host
@@ -464,7 +515,10 @@ static void send_snapshot(u8 type, u32 seq) {
     if (!w) return;
     u32 len = 4 + w->pos; u8 *buf = malloc(len);
     memcpy(buf, &seq, 4); memcpy(buf + 4, w->mem, w->pos);
-    net_send(type, buf, len); free(buf);
+    net_send(type, buf, len);
+    Msg **keep = type == M_SHOT ? &shot_start : &turn_snap;   // restore points
+    free(*keep); *keep = msg_copy(type, buf, len);
+    free(buf);
     ((void (__thiscall *)(void *, int))(*(void ***)w)[0])(w, 1);   // delete w
     logf_("inviato %s seq=%u (%u byte)", type == M_SNAP ? "SNAP" : "SHOT", seq, len - 4);
 }
@@ -479,7 +533,7 @@ static int apply_snapshot(Msg *m) {
 
 // may the local player touch the board right now?
 static int local_may_act(char *l) {
-    if (enabled && lost && duel(l)) return 0;   // friend dropped mid-Duel: wait for the reconnection
+    if (enabled && !connected && duel(l)) return 0;   // online Duel without the friend (yet, or dropped): wait
     if (!online(l)) return 1;
     if (following || cur(l) != me) return 0;
     if (st(l) == ST_PRESHOT) return is_host ? ack_seq == snap_seq : synced;
@@ -498,30 +552,52 @@ static void process_messages(char *l) {
         case M_HELLO: {
             u32 v = 0; if (m->len >= 4) memcpy(&v, m->data, 4);
             if (v != VERSION) set_title("ERRORE: versioni della mod diverse");
-            lost = 0;
-            // (re)connected: whatever shot was in flight across the drop is gone
-            following = shooting = remote_done = 0; nclick = clickpos = 0; synced = 0;
+            lost = 0; synced = 0;
             if (pending_snap) { free(pending_snap); pending_snap = 0; }
+            // A shot of mine the friend may not have whole: send it again from its start
+            // (snapshot + every click + how far I am). The watcher restarts the replay from
+            // that snapshot and catches up, so both end the shot in the same state.
+            u32 has = shot_open && shot_start && duel(l);
+            if (has) {
+                net_send(M_SHOT, shot_start->data, shot_start->len);
+                for (int i = 0; i < nmine; i++) net_send(M_CLICK, &mine[i], sizeof(Click));
+                net_send(M_TICK, &step, 4);
+                if (!shooting) net_send(M_DONE, 0, 0);
+                logf_("riconnesso: rimando il tiro in corso (%d click, passo %u)", nmine, step);
+            }
+            net_send(M_STATE, &has, 4);
             // new friend: the host may not shoot until the guest has acked a fresh snapshot
-            if (is_host) { ++snap_seq; if (duel(l) && st(l) == ST_PRESHOT && !following) send_snapshot(M_SNAP, snap_seq); }
+            if (is_host) { ++snap_seq; if (duel(l) && st(l) == ST_PRESHOT && !following && !shooting) send_snapshot(M_SNAP, snap_seq); }
             break; }
+        case M_STATE: {   // after a reconnection: does the friend still have the shot I am replaying?
+            u32 has = 0; if (m->len >= 4) memcpy(&has, m->data, 4);
+            if (!has && following) {
+                // the shooter restarted its game: the shot is lost, go back to the start of the turn
+                following = 0; nclick = clickpos = 0;
+                if (is_host && turn_snap) { apply_snapshot(turn_snap); prev_state = -1; logf_("tiro dell'amico perso: si torna all'inizio del turno"); }
+            }
+            break; }
+        case M_SHOTOK: shot_open = 0; break;
         case M_READY:   // guest (re)entered the Duel without this turn: resend it, same seq (one pending sync)
             if (is_host && duel(l) && st(l) == ST_PRESHOT && !following && !shooting) send_snapshot(M_SNAP, snap_seq);
             break;
         case M_SNAP:
             if (!is_host && m->len >= 64) { if (pending_snap) free(pending_snap); pending_snap = m; keep = 1; synced = 0; }
             break;
-        case M_ACK: if (m->len >= 4) memcpy(&ack_seq, m->data, 4); break;
+        case M_ACK:   // the guest took the new turn: it has my last shot whole
+            if (m->len >= 4) memcpy(&ack_seq, m->data, 4);
+            if (ack_seq == snap_seq) shot_open = 0;
+            break;
         case M_SHOT:
             if (m->len >= 64 && duel(l) && apply_snapshot(m)) {
                 following = 1; shooting = 0; step = remote_step = 0; remote_done = 0; nclick = clickpos = 0;
+                if (pending_snap) { free(pending_snap); pending_snap = 0; }
             }
             break;
         case M_CLICK:
-            if (nclick >= MAXCLICK) { logf_("troppi click in un tiro: la prossima istantanea dell'host riallinea"); break; }
             if (m->len == sizeof(Click)) {
                 Click c; memcpy(&c, m->data, sizeof c);
-                if (c.kind <= 1 && c.x >= -100 && c.x <= 1000 && c.y >= -100 && c.y <= 800 && c.btn >= -3 && c.btn <= 3) clicks[nclick++] = c;
+                if (c.kind <= 1 && c.x >= -100 && c.x <= 1000 && c.y >= -100 && c.y <= 800 && c.btn >= -3 && c.btn <= 3) push_click(&clicks, &nclick, &cap_click, c);
             }
             break;
         case M_TICK: if (m->len >= 4) memcpy(&remote_step, m->data, 4); break;
@@ -542,12 +618,13 @@ static void __fastcall h_board_update(char *self, void *edx) {
     char *l = *(char **)(self + BOARD_LOGIC);
     if (!duel(l)) lost = 0;                     // left the Duel: nothing to wait for
     process_messages(l);
+    if (enabled && lost && duel(l)) return;    // friend dropped mid-Duel: the whole board waits (ball included)
     if (!online(l)) { following = shooting = 0; prev_state = -1; o_board_update(self); return; }
 
     // guest: adopt the host's turn snapshot once idle at PreShot
     if (!is_host && pending_snap && !following && st(l) == ST_PRESHOT) {
         u32 seq; memcpy(&seq, pending_snap->data, 4);
-        if (apply_snapshot(pending_snap)) { synced = 1; net_send(M_ACK, &seq, 4); }
+        if (apply_snapshot(pending_snap)) { synced = 1; shot_open = 0; net_send(M_ACK, &seq, 4); }
         free(pending_snap); pending_snap = 0;
     }
     // guest waiting in the Duel without the host's turn: ask for it (about once a second)
@@ -563,7 +640,7 @@ static void __fastcall h_board_update(char *self, void *edx) {
         net_send(M_TICK, &step, 4);
         if (!shot_state(s)) { shooting = 0; net_send(M_DONE, 0, 0); }
     }
-    if (following && remote_done && clickpos >= nclick && !shot_state(s)) following = 0;
+    if (following && remote_done && clickpos >= nclick && !shot_state(s)) { following = 0; net_send(M_SHOTOK, 0, 0); }
     if (s != ST_PRESHOT) synced = 0;
     if (is_host && s == ST_PRESHOT && prev_state != ST_PRESHOT && !following) send_snapshot(M_SNAP, ++snap_seq);
     prev_state = following ? -1 : s;
@@ -591,7 +668,7 @@ static void __fastcall h_logic_update(char *self, void *edx) {
 static void __fastcall h_beginshot(char *self, void *edx, char replay_point) {
     o_beginshot(self, replay_point);
     if (online(self) && cur(self) == me && !following) {
-        shooting = 1; step = 0;
+        shooting = 1; step = 0; nmine = 0; shot_open = 1;
         send_snapshot(M_SHOT, 0);
     }
 }
@@ -599,6 +676,7 @@ static void __fastcall h_beginshot(char *self, void *edx, char replay_point) {
 static void send_click(char *l, u8 kind, int x, int y, int btn, char b1, char b2) {
     if (!shooting || !shot_state(st(l))) return;
     Click c = { step, x, y, btn, kind, (u8)b1, (u8)b2, 0 };
+    push_click(&mine, &nmine, &cap_mine, c);
     net_send(M_CLICK, &c, sizeof c);
 }
 

@@ -1,17 +1,17 @@
 # Peggle Online - installa la mod su Windows (Steam).
 # Uso: doppio clic su Installa-Peggle-Online.cmd, oppure in PowerShell:
-#   irm https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v3.1/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v3.2/install.ps1 | iex
 # Tutto viene scaricato e verificato (SHA-256) prima di toccare i file del gioco.
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-$tag  = 'v3.1'
+$tag  = 'v3.2'
 $base = "https://github.com/GiacomoCunardi2005/peggle-online/releases/download/$tag"
 $cf   = 'https://github.com/cloudflare/cloudflared/releases/download/2026.12.2/cloudflared-windows-amd64.exe'
 $SHA_STEAM    = 'd37a37e305e468dc48fd88eeb4e1056a086881e1be14f66f3590c99a88c44d4c'
 $SHA_BASSORIG = '3627adef7e04dd7aa9b8e116d0afc11dcee40d0e09d573210a4f86bdc81a80b6'
 $SHA_GAME     = 'fb5236ffd85fae4c66378d0367d01fed4230b9d4db73d24dff754e9919177a13'
-$SHA_BASS     = '58876ad603c697fc4085d87d940b21ddbc899e0d6d666036b96a827b5b5285aa'
-$SHA_LAUNCHER = '799e3dab425026f0ad7902a8827e35063a3e3023794d02240e452dff462a0f6f'
+$SHA_BASS     = '387147229dc393b0ec1370c5df319627103c6e6eb59b8f777f0cc7ad969dc183'
+$SHA_LAUNCHER = 'f6dc920435cd9a24bbda1636eee8db4b444d3ac9fc879e53d9e52a7d642b5a42'
 $SHA_CF       = '6957105acaf646bd45a85f651057bde93738a7124dc41d6324f8abfe530a7264'
 $off = 1855906   # il gioco vero dentro il Peggle.exe di Steam
 
