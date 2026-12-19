@@ -1,22 +1,24 @@
 #!/usr/bin/env bash
 # Peggle Online - installs the mod on Linux (Steam + Proton).
-# Usage: curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.1/install.sh | PEGGLE_GAME=deluxe bash
-# Peggle Nights / Extreme (PEGGLE_GAME=extreme): curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.1/install.sh | PEGGLE_GAME=nights bash
-# Everything is downloaded and verified (SHA-256) before any game file is touched.
+# Usage: curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.2/install.sh | PEGGLE_GAME=deluxe bash
+# Peggle Nights / Extreme (PEGGLE_GAME=extreme): curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.2/install.sh | PEGGLE_GAME=nights bash
+# The mod is compiled here from its public source (the files of this tag), with the Zig compiler
+# downloaded from ziglang.org. Zig, cnc-ddraw and cloudflared come from their official releases and
+# are checked against the SHA-256 below before anything runs; no game file is touched before that.
 set -euo pipefail
-TAG=v4.1
-BASE=${BASE:-https://github.com/GiacomoCunardi2005/peggle-online/releases/download/$TAG}
+TAG=v4.2
+SRC=${SRC:-https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/$TAG}
+ZIG_VER=0.17.1
+SHA_ZIG_X64=3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a     # zig-x86_64-linux-0.17.1.tar.xz
+SHA_ZIG_ARM=a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795     # zig-aarch64-linux-0.17.1.tar.xz
+CNC=${CNC:-https://github.com/FunkyFr3sh/cnc-ddraw/releases/download/v7.1.0.0/cnc-ddraw.zip}
+SHA_CNC=0b13ab89a64c9918189b1dadd449ef6ed3cb3b7b19cabd96d8adbd95505bb908          # cnc-ddraw 7.1.0.0 (FSR upscaling)
 CF=${CF:-https://github.com/cloudflare/cloudflared/releases/download/2026.12.2/cloudflared-windows-amd64.exe}
 SHA_STEAM=d37a37e305e468dc48fd88eeb4e1056a086881e1be14f66f3590c99a88c44d4c      # Steam Peggle.exe 1.01
 SHA_EXE_102=5cb305a61506065978b4befd619662523cb1a934c9bcbcfcf51c7042241122fa    # Peggle.exe 1.0.2
 SHA_GAME_102=020c9c6a64cd3dc3b5106a8cd503100313089dbc77e28022139683c7065d9bc3   # extracted game 1.0.2
 SHA_BASSORIG=3627adef7e04dd7aa9b8e116d0afc11dcee40d0e09d573210a4f86bdc81a80b6   # original bass.dll
 SHA_GAME=fb5236ffd85fae4c66378d0367d01fed4230b9d4db73d24dff754e9919177a13       # game without the DRM launcher
-SHA_BASS=8e38e5050fa53562700086ef3f8cfc929ca85a3946c16cab2d70d67cb64d2a4f
-SHA_LAUNCHER=275be730ef603fc6f6c3614c0013aaaec797eeb6e54434f86fd7659eb462d00a
-SHA_DDRAW=85e0f7d530dfda134793a57cb3e76b0287dcc96892ee57162dd68f47283b03a9   # cnc-ddraw 7.1.0.0 (upscaling FSR)
-SHA_FSR=5e4f814de1f7cb5b1ddae857e325fcfcc1868798a03ea782cf06106503ef2c7e
-SHA_FSR1=714aefb863d42e21d876dde55b8c2c6748773426ffe6393e36a25b6d6c6e0de8
 SHA_CF=6957105acaf646bd45a85f651057bde93738a7124dc41d6324f8abfe530a7264         # cloudflared 2026.12.2
 OFF=1855906   # the real game inside Steam's Peggle.exe
 SHA_NIGHTS_EXE=98bb17b774eaf6eeb07df5979e1f008846722c73dd31c0a6e2eede6933c38352   # Steam PeggleNights.exe
@@ -83,12 +85,39 @@ tail -c +$((OFF + 1)) "$GAME_EXE" > "$T/PeggleGame.exe"
 if [ -n "$EXPECTED_GAME" ]; then [ "$(sha "$T/PeggleGame.exe")" = "$EXPECTED_GAME" ] || fail "game extraction failed"
 else [ "$(head -c 2 "$T/PeggleGame.exe")" = MZ ] || fail "game extraction failed"
   echo "  Extracted game: SHA-256 $(sha "$T/PeggleGame.exe")"; fi
-get "$BASE/bass.dll" bass.dll "$SHA_BASS"
-get "$BASE/PeggleLauncher.exe" PeggleLauncher.exe "$SHA_LAUNCHER"
+# compiler
+case "$(uname -m)" in
+  x86_64) ZARCH=x86_64; SHA_ZIG=$SHA_ZIG_X64 ;;
+  aarch64|arm64) ZARCH=aarch64; SHA_ZIG=$SHA_ZIG_ARM ;;
+  *) fail "no Zig build for $(uname -m)" ;;
+esac
+ZT=zig-$ZARCH-linux-$ZIG_VER.tar.xz
+get "https://ziglang.org/download/$ZIG_VER/$ZT" "$ZT" "$SHA_ZIG"
+echo "Unpacking the compiler..."
+tar -xJf "$T/$ZT" -C "$T" || fail "could not unpack $ZT"
+ZIG="$T/zig-$ZARCH-linux-$ZIG_VER/zig"
+export ZIG_GLOBAL_CACHE_DIR="$T/zig-cache" ZIG_LOCAL_CACHE_DIR="$T/zig-cache"
+# source of this exact tag, and the build
+mkdir -p "$T/src"
+for f in mod.c ntfy.h game_build.h upnp.cpp bass.def launcher.c; do
+  curl -fsSL --retry 3 "$SRC/$f" -o "$T/src/$f" || fail "download of $f failed (connection?)"
+done
+echo "Compiling the mod (about a minute)..."
+( cd "$T/src"
+  "$ZIG" cc -target x86-windows-gnu -O2 -shared -o "$T/bass.dll" mod.c upnp.cpp bass.def \
+    -lws2_32 -lole32 -loleaut32 -luuid -lwinhttp -lbcrypt
+  "$ZIG" cc -target x86-windows-gnu -O2 -Wl,--subsystem,windows -o "$T/PeggleLauncher.exe" launcher.c -lwinhttp -lbcrypt -lgdi32
+) || fail "compiling the mod failed"
+echo "  bass.dll SHA-256 $(sha "$T/bass.dll")"
+echo "  launcher SHA-256 $(sha "$T/PeggleLauncher.exe")"
 if [ "$EXE" = Peggle.exe ]; then   # FSR upscaling (cnc-ddraw): only tested with Peggle Deluxe so far
-  get "$BASE/ddraw.dll" ddraw.dll "$SHA_DDRAW"
-  get "$BASE/fsr.glsl" fsr.glsl "$SHA_FSR"
-  get "$BASE/fsr.glsl.pass1" fsr.glsl.pass1 "$SHA_FSR1"
+  get "$CNC" cnc-ddraw.zip "$SHA_CNC"
+  python3 - "$T" <<'PY' || fail "could not unpack cnc-ddraw.zip"
+import sys, zipfile, os
+t = sys.argv[1]; z = zipfile.ZipFile(os.path.join(t, "cnc-ddraw.zip"))
+for n in ("ddraw.dll", "Shaders/interpolation/fsr.glsl", "Shaders/interpolation/fsr.glsl.pass1"):
+    open(os.path.join(t, os.path.basename(n)), "wb").write(z.read(n))
+PY
 fi
 if [ "$(sha cloudflared.exe)" != "$SHA_CF" ]; then get "$CF" cloudflared.exe "$SHA_CF"; fi
 

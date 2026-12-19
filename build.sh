@@ -1,9 +1,9 @@
 #!/bin/sh
-# builds bass.dll (proxy + mod) with winegcc (wine >= 9 + clang/lld)
+# Builds bass.dll (proxy + mod) and PeggleLauncher.exe with Zig (https://ziglang.org, 0.17.1),
+# exactly as the installers do on the player's PC. ZIG=/path/to/zig to use a specific one.
 set -e
 cd "$(dirname "$0")"
-winegcc -b i686-windows -O2 -c mod.c -o mod.o
-winegcc -b i686-windows -O2 -c upnp.cpp -o upnp.o
-winegcc -b i686-windows -shared -o bass.dll mod.o upnp.o bass.spec -lws2_32 -lole32 -loleaut32 -luuid -lwinhttp -lbcrypt
-rm -f mod.o upnp.o
-winegcc -b i686-windows -O2 -mwindows -o PeggleLauncher.exe launcher.c -lwinhttp -lbcrypt
+ZIG=${ZIG:-zig}
+"$ZIG" cc -target x86-windows-gnu -O2 -shared -o bass.dll mod.c upnp.cpp bass.def \
+  -lws2_32 -lole32 -loleaut32 -luuid -lwinhttp -lbcrypt
+"$ZIG" cc -target x86-windows-gnu -O2 -Wl,--subsystem,windows -o PeggleLauncher.exe launcher.c -lwinhttp -lbcrypt -lgdi32

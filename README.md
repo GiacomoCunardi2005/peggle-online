@@ -11,9 +11,9 @@ To connect you only share a **4-digit code**. No router ports to open, no accoun
 
 | Game | Windows (download and double-click) | Linux (Steam + Proton, paste in a terminal) |
 |---|---|---|
-| Peggle Deluxe | [Install-Peggle-Deluxe-Online.cmd](https://github.com/GiacomoCunardi2005/peggle-online/releases/latest/download/Install-Peggle-Deluxe-Online.cmd) | `curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.1/install.sh \| PEGGLE_GAME=deluxe bash` |
-| Peggle Nights | [Install-Peggle-Nights-Online.cmd](https://github.com/GiacomoCunardi2005/peggle-online/releases/latest/download/Install-Peggle-Nights-Online.cmd) | `curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.1/install.sh \| PEGGLE_GAME=nights bash` |
-| Peggle Extreme | [Install-Peggle-Extreme-Online.cmd](https://github.com/GiacomoCunardi2005/peggle-online/releases/latest/download/Install-Peggle-Extreme-Online.cmd) | `curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.1/install.sh \| PEGGLE_GAME=extreme bash` |
+| Peggle Deluxe | [Install-Peggle-Deluxe-Online.cmd](https://github.com/GiacomoCunardi2005/peggle-online/releases/latest/download/Install-Peggle-Deluxe-Online.cmd) | `curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.2/install.sh \| PEGGLE_GAME=deluxe bash` |
+| Peggle Nights | [Install-Peggle-Nights-Online.cmd](https://github.com/GiacomoCunardi2005/peggle-online/releases/latest/download/Install-Peggle-Nights-Online.cmd) | `curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.2/install.sh \| PEGGLE_GAME=nights bash` |
+| Peggle Extreme | [Install-Peggle-Extreme-Online.cmd](https://github.com/GiacomoCunardi2005/peggle-online/releases/latest/download/Install-Peggle-Extreme-Online.cmd) | `curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.2/install.sh \| PEGGLE_GAME=extreme bash` |
 
 On Windows, if it says "protected your PC", click *More info* → *Run anyway* (each `.cmd` is a 3-line
 script that runs [install.ps1](install.ps1) – read it first if you like).
@@ -66,8 +66,11 @@ then delete `ddraw.dll` from the game folder.
 - The mod recognises the Steam builds of Peggle Deluxe 1.01 and 1.0.2 and of Peggle Nights and Peggle Extreme by SHA-256.
   Use the original files of the same game edition, including the `properties` folder.
   With an unknown executable the launcher starts the game in solo mode.
-- The installers download pinned versions and check the SHA-256 of every download before
-  touching the game.
+- **The mod is compiled on your PC.** There is no prebuilt mod to download: the installer fetches the
+  source of the release tag from this repository and compiles it with [Zig](https://ziglang.org)
+  (a C/C++ compiler, downloaded from ziglang.org: about 60 MB on Linux, 100 MB on Windows, deleted
+  afterwards). Zig, [cnc-ddraw](https://github.com/FunkyFr3sh/cnc-ddraw) and cloudflared come from
+  their official releases, pinned and checked against SHA-256 before anything runs.
 - The game stays identical on both PCs because on every turn the host sends the complete state
   and every shot is replayed deterministically. Details in [DESIGN.md](DESIGN.md).
 - Peggle Nights support: the game addresses come from our own disassembly, cross-checked with the
@@ -102,25 +105,23 @@ ones back when the game exits.
 - The code has only 10,000 values: play with people you know and don't reuse the code.
 - Both players must run the same mod version; the game refuses to connect otherwise.
 - Antivirus software may flag `bass.dll`/`Peggle.exe` (a DLL proxy with in-memory hooks looks
-  like a game cheat to heuristics) or `cloudflared.exe` (a legitimate tunnelling tool). You can check
-  them yourself, see below.
+  like a game cheat to heuristics) or `cloudflared.exe` (a legitimate tunnelling tool).
+- Needs Windows 10 or newer (or Linux with Proton): the mod uses the Universal C Runtime.
 - It's an unofficial game mod: if you wouldn't run one on a PC, don't install it there.
 
-**Check it yourself.**
+**Check it yourself.** You don't have to trust the author: what runs is built on your PC from the
+code you can read here.
 - Read the sources: [`mod.c`](mod.c), [`launcher.c`](launcher.c), [`ntfy.h`](ntfy.h), [`upnp.cpp`](upnp.cpp)
-  (about 1,700 lines of C/C++ in total).
-- The installers contain the SHA-256 of each binary they download and abort on any mismatch
-  ([`install.sh`](install.sh), [`install.ps1`](install.ps1)). `cloudflared` comes from Cloudflare's
-  official GitHub releases, `ddraw.dll` from the cnc-ddraw release.
-- Rebuild the binaries from source with `./build.sh` and compare with the release (builds may not be
-  byte-identical across toolchain versions).
+  (about 1,800 lines of C/C++ in total). This repository contains no binaries.
+- Read the installers ([`install.sh`](install.sh), [`install.ps1`](install.ps1)): every download is an
+  official release (ziglang.org, cnc-ddraw's and Cloudflare's GitHub) checked against a pinned SHA-256,
+  and the mod's source comes from the same tag as the installer.
 
 ## Files
-- `launcher.c` → `PeggleLauncher.exe`, installed as `Peggle.exe` (the small window).
-- `mod.c`, `game_build.h`, `ntfy.h`, `upnp.cpp`, `bass.spec` → `bass.dll`, the mod (forwards everything to the original `bass_orig.dll`).
+- `launcher.c` → `PeggleLauncher.exe`, installed as `Peggle.exe` / `PeggleNights.exe` / `PeggleExtreme.exe` (the small window).
+- `mod.c`, `game_build.h`, `ntfy.h`, `upnp.cpp`, `bass.def` → `bass.dll`, the mod (forwards everything to the original `bass_orig.dll`).
 - `install.sh`, `install.ps1`, `Install-Peggle-Deluxe-Online.cmd` (also as `Install-Peggle-Online.cmd`), `Install-Peggle-Nights-Online.cmd`, `Install-Peggle-Extreme-Online.cmd`: installers.
-- `build.sh`: builds everything with `winegcc` (Wine ≥ 9, clang + lld).
-- `cnc-ddraw/`: [cnc-ddraw](https://github.com/FunkyFr3sh/cnc-ddraw) (MIT) files used for upscaling.
+- `build.sh`: builds both with Zig, the same commands the installers run.
 
 ## Diagrams
 
@@ -169,5 +170,5 @@ sequenceDiagram
 ```
 
 ## License
-[MIT](LICENSE) for the code in this repository. cnc-ddraw is MIT as well (see `cnc-ddraw/LICENSE.txt`).
+[MIT](LICENSE) for the code in this repository. [cnc-ddraw](https://github.com/FunkyFr3sh/cnc-ddraw), downloaded by the installer, is MIT as well.
 Peggle is a trademark of its owners; no game assets are distributed here.

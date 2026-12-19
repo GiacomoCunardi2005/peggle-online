@@ -1,22 +1,24 @@
 # Peggle Online - installs the mod on Windows (Steam).
 # Usage: double-click Install-Peggle-Deluxe-Online.cmd (Nights / Extreme: Install-Peggle-Nights-Online.cmd / Install-Peggle-Extreme-Online.cmd), or in PowerShell:
-#   irm https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.1/install.ps1 | iex
-# Everything is downloaded and verified (SHA-256) before any game file is touched.
+#   irm https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.2/install.ps1 | iex
+# The mod is compiled here from its public source (the files of this tag), with the Zig compiler
+# downloaded from ziglang.org. Zig, cnc-ddraw and cloudflared come from their official releases and
+# are checked against the SHA-256 below before anything runs; no game file is touched before that.
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-$tag  = 'v4.1'
-$base = "https://github.com/GiacomoCunardi2005/peggle-online/releases/download/$tag"
+$tag  = 'v4.2'
+$src  = "https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/$tag"
+$zigVer = '0.17.1'
+$zigUrl = "https://ziglang.org/download/$zigVer/zig-x86_64-windows-$zigVer.zip"
+$SHA_ZIG = 'b03f477a1943673e02aca0f570e8030dffd536ce1f45cbc4d3326ec31159562e'   # zig-x86_64-windows-0.17.1.zip
+$cnc  = 'https://github.com/FunkyFr3sh/cnc-ddraw/releases/download/v7.1.0.0/cnc-ddraw.zip'
+$SHA_CNC = '0b13ab89a64c9918189b1dadd449ef6ed3cb3b7b19cabd96d8adbd95505bb908'   # cnc-ddraw 7.1.0.0 (FSR upscaling)
 $cf   = 'https://github.com/cloudflare/cloudflared/releases/download/2026.12.2/cloudflared-windows-amd64.exe'
 $SHA_STEAM    = 'd37a37e305e468dc48fd88eeb4e1056a086881e1be14f66f3590c99a88c44d4c'
 $SHA_EXE_102  = '5cb305a61506065978b4befd619662523cb1a934c9bcbcfcf51c7042241122fa'
 $SHA_GAME_102 = '020c9c6a64cd3dc3b5106a8cd503100313089dbc77e28022139683c7065d9bc3'
 $SHA_BASSORIG = '3627adef7e04dd7aa9b8e116d0afc11dcee40d0e09d573210a4f86bdc81a80b6'
 $SHA_GAME     = 'fb5236ffd85fae4c66378d0367d01fed4230b9d4db73d24dff754e9919177a13'
-$SHA_BASS     = '8e38e5050fa53562700086ef3f8cfc929ca85a3946c16cab2d70d67cb64d2a4f'
-$SHA_LAUNCHER = '275be730ef603fc6f6c3614c0013aaaec797eeb6e54434f86fd7659eb462d00a'
-$SHA_DDRAW    = '85e0f7d530dfda134793a57cb3e76b0287dcc96892ee57162dd68f47283b03a9'   # cnc-ddraw 7.1.0.0 (upscaling FSR)
-$SHA_FSR      = '5e4f814de1f7cb5b1ddae857e325fcfcc1868798a03ea782cf06106503ef2c7e'
-$SHA_FSR1     = '714aefb863d42e21d876dde55b8c2c6748773426ffe6393e36a25b6d6c6e0de8'
 $SHA_CF       = '6957105acaf646bd45a85f651057bde93738a7124dc41d6324f8abfe530a7264'
 $off = 1855906   # the real game inside Steam's Peggle.exe
 $SHA_NIGHTS_EXE  = '98bb17b774eaf6eeb07df5979e1f008846722c73dd31c0a6e2eede6933c38352'   # Steam PeggleNights.exe
@@ -88,12 +90,39 @@ try {
   if ($expectedGame) { if ((Sha (Join-Path $tmp "PeggleGame.exe")) -ne $expectedGame) { Fail "game extraction failed" } }
   elseif ($g[0] -ne 0x4D -or $g[1] -ne 0x5A) { Fail "game extraction failed" }
   else { Write-Host "  Extracted game: SHA-256 $(Sha (Join-Path $tmp 'PeggleGame.exe'))" }
-  Get-Checked "$base/bass.dll" "bass.dll" $SHA_BASS
-  Get-Checked "$base/PeggleLauncher.exe" "PeggleLauncher.exe" $SHA_LAUNCHER
+  # compiler
+  Get-Checked $zigUrl "zig.zip" $SHA_ZIG
+  Write-Host "Unpacking the compiler..."
+  & tar.exe -xf (Join-Path $tmp "zig.zip") -C $tmp 2>$null
+  if ($LASTEXITCODE -ne 0) { Expand-Archive -LiteralPath (Join-Path $tmp "zig.zip") -DestinationPath $tmp }
+  $zig = Join-Path $tmp "zig-x86_64-windows-$zigVer\zig.exe"
+  if (-not (Test-Path $zig)) { Fail "could not unpack the compiler" }
+  $env:ZIG_GLOBAL_CACHE_DIR = Join-Path $tmp "zig-cache"; $env:ZIG_LOCAL_CACHE_DIR = $env:ZIG_GLOBAL_CACHE_DIR
+  # source of this exact tag, and the build
+  $s = Join-Path $tmp "src"; New-Item -ItemType Directory -Path $s | Out-Null
+  foreach ($f in 'mod.c', 'ntfy.h', 'game_build.h', 'upnp.cpp', 'bass.def', 'launcher.c') {
+    try { Invoke-WebRequest "$src/$f" -OutFile (Join-Path $s $f) -UseBasicParsing } catch { Fail "download of $f failed (connection?)" }
+  }
+  Write-Host "Compiling the mod (about a minute)..."
+  Push-Location $s
+  try {
+    & $zig cc -target x86-windows-gnu -O2 -shared -o (Join-Path $tmp "bass.dll") mod.c upnp.cpp bass.def -lws2_32 -lole32 -loleaut32 -luuid -lwinhttp -lbcrypt
+    if ($LASTEXITCODE -ne 0) { Fail "compiling the mod failed" }
+    & $zig cc -target x86-windows-gnu -O2 "-Wl,--subsystem,windows" -o (Join-Path $tmp "PeggleLauncher.exe") launcher.c -lwinhttp -lbcrypt -lgdi32
+    if ($LASTEXITCODE -ne 0) { Fail "compiling the launcher failed" }
+  } finally { Pop-Location }
+  Write-Host "  bass.dll SHA-256 $(Sha (Join-Path $tmp 'bass.dll'))"
+  Write-Host "  launcher SHA-256 $(Sha (Join-Path $tmp 'PeggleLauncher.exe'))"
   if ($exe -eq 'Peggle.exe') {   # FSR upscaling (cnc-ddraw): only tested with Peggle Deluxe so far
-    Get-Checked "$base/ddraw.dll" "ddraw.dll" $SHA_DDRAW
-    Get-Checked "$base/fsr.glsl" "fsr.glsl" $SHA_FSR
-    Get-Checked "$base/fsr.glsl.pass1" "fsr.glsl.pass1" $SHA_FSR1
+    Get-Checked $cnc "cnc-ddraw.zip" $SHA_CNC
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $z = [IO.Compression.ZipFile]::OpenRead((Join-Path $tmp "cnc-ddraw.zip"))
+    try {
+      foreach ($n in 'ddraw.dll', 'Shaders/interpolation/fsr.glsl', 'Shaders/interpolation/fsr.glsl.pass1') {
+        $e = $z.GetEntry($n); if (-not $e) { Fail "cnc-ddraw.zip has no $n" }
+        [IO.Compression.ZipFileExtensions]::ExtractToFile($e, (Join-Path $tmp (Split-Path $n -Leaf)), $true)
+      }
+    } finally { $z.Dispose() }
   }
   if ((Sha "cloudflared.exe") -ne $SHA_CF) { Get-Checked $cf "cloudflared.exe" $SHA_CF }
 

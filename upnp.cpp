@@ -2,7 +2,26 @@
 // Returns 1 and the public IP on success, 0 if the router/OS doesn't support it.
 #include <winsock2.h>
 #include <windows.h>
+#if __has_include(<natupnp.h>)
 #include <natupnp.h>
+#else   // MinGW headers (Zig) lack natupnp.h: the three interfaces used here, same method order as the SDK
+#include <oleauto.h>
+struct IStaticPortMapping : public IDispatch {
+    virtual HRESULT STDMETHODCALLTYPE get_ExternalIPAddress(BSTR *) = 0;
+};
+struct IStaticPortMappingCollection : public IDispatch {
+    virtual HRESULT STDMETHODCALLTYPE get__NewEnum(IUnknown **) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_Item(long, BSTR, IStaticPortMapping **) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_Count(long *) = 0;
+    virtual HRESULT STDMETHODCALLTYPE Remove(long, BSTR) = 0;
+    virtual HRESULT STDMETHODCALLTYPE Add(long, BSTR, long, BSTR, VARIANT_BOOL, BSTR, IStaticPortMapping **) = 0;
+};
+struct IUPnPNAT : public IDispatch {
+    virtual HRESULT STDMETHODCALLTYPE get_StaticPortMappingCollection(IStaticPortMappingCollection **) = 0;
+};
+static const CLSID CLSID_UPnPNAT = { 0xae1e00aa, 0x3fd5, 0x403c, { 0x8a, 0x27, 0x2b, 0xbd, 0xc3, 0x0c, 0xd0, 0xe1 } };
+static const IID IID_IUPnPNAT   = { 0xb171c812, 0xcc76, 0x485a, { 0x94, 0xd8, 0xb6, 0xb3, 0xa2, 0x79, 0x4e, 0x99 } };
+#endif
 
 extern "C" int upnp_map(int port, char *ext_ip, int ext_len) {
     int ok = 0;
