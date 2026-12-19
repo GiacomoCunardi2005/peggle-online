@@ -1,10 +1,10 @@
 # Peggle Online - installa la mod su Windows (Steam).
 # Uso: doppio clic su Installa-Peggle-Online.cmd, oppure in PowerShell:
-#   irm https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v3.14/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.0/install.ps1 | iex
 # Tutto viene scaricato e verificato (SHA-256) prima di toccare i file del gioco.
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-$tag  = 'v3.14'
+$tag  = 'v4.0'
 $base = "https://github.com/GiacomoCunardi2005/peggle-online/releases/download/$tag"
 $cf   = 'https://github.com/cloudflare/cloudflared/releases/download/2026.12.2/cloudflared-windows-amd64.exe'
 $SHA_STEAM    = 'd37a37e305e468dc48fd88eeb4e1056a086881e1be14f66f3590c99a88c44d4c'
@@ -12,8 +12,11 @@ $SHA_EXE_102  = '5cb305a61506065978b4befd619662523cb1a934c9bcbcfcf51c7042241122f
 $SHA_GAME_102 = '020c9c6a64cd3dc3b5106a8cd503100313089dbc77e28022139683c7065d9bc3'
 $SHA_BASSORIG = '3627adef7e04dd7aa9b8e116d0afc11dcee40d0e09d573210a4f86bdc81a80b6'
 $SHA_GAME     = 'fb5236ffd85fae4c66378d0367d01fed4230b9d4db73d24dff754e9919177a13'
-$SHA_BASS     = 'fdb1d8a1ed4f6d09ccb39594f2897b659f44c37f8a5d5a60a7711b06b02c98fa'
-$SHA_LAUNCHER = 'b992712ff6c2662cecb82fe219c0fcbe76a7a2d528595b65bb704bf50c0e9f3c'
+$SHA_BASS     = '0a12ba7261d1884d5ea92651d17e67fb4c41a3c97efce0909719c2cafb9f2c36'
+$SHA_LAUNCHER = '36d7789b31e4cbc3aba0bc69a0a965b0f5d21d31a92f85745ccc351d548c5b73'
+$SHA_DDRAW    = '85e0f7d530dfda134793a57cb3e76b0287dcc96892ee57162dd68f47283b03a9'   # cnc-ddraw 7.1.0.0 (upscaling FSR)
+$SHA_FSR      = '5e4f814de1f7cb5b1ddae857e325fcfcc1868798a03ea782cf06106503ef2c7e'
+$SHA_FSR1     = '714aefb863d42e21d876dde55b8c2c6748773426ffe6393e36a25b6d6c6e0de8'
 $SHA_CF       = '6957105acaf646bd45a85f651057bde93738a7124dc41d6324f8abfe530a7264'
 $off = 1855906   # il gioco vero dentro il Peggle.exe di Steam
 
@@ -77,6 +80,9 @@ try {
   else { Write-Host "  Gioco estratto: SHA-256 $(Sha (Join-Path $tmp 'PeggleGame.exe'))" }
   Get-Checked "$base/bass.dll" "bass.dll" $SHA_BASS
   Get-Checked "$base/PeggleLauncher.exe" "PeggleLauncher.exe" $SHA_LAUNCHER
+  Get-Checked "$base/ddraw.dll" "ddraw.dll" $SHA_DDRAW
+  Get-Checked "$base/fsr.glsl" "fsr.glsl" $SHA_FSR
+  Get-Checked "$base/fsr.glsl.pass1" "fsr.glsl.pass1" $SHA_FSR1
   if ((Sha "cloudflared.exe") -ne $SHA_CF) { Get-Checked $cf "cloudflared.exe" $SHA_CF }
 
   # applica: prima copia gli originali, poi sostituisci
@@ -87,9 +93,13 @@ try {
   if (-not (Test-Path "bass_orig.dll")) { Copy-Item "bass.dll" "bass_orig.dll" }
   Move-Item -Force (Join-Path $tmp "PeggleGame.exe") "PeggleGame.exe"
   Move-Item -Force (Join-Path $tmp "bass.dll") "bass.dll"
+  Move-Item -Force (Join-Path $tmp "ddraw.dll") "ddraw.dll"
+  New-Item -ItemType Directory -Force "Shaders\interpolation" | Out-Null
+  Move-Item -Force (Join-Path $tmp "fsr.glsl") "Shaders\interpolation\fsr.glsl"
+  Move-Item -Force (Join-Path $tmp "fsr.glsl.pass1") "Shaders\interpolation\fsr.glsl.pass1"
   if (Test-Path (Join-Path $tmp "cloudflared.exe")) { Move-Item -Force (Join-Path $tmp "cloudflared.exe") "cloudflared.exe" }
   Move-Item -Force (Join-Path $tmp "PeggleLauncher.exe") "Peggle.exe"   # per ultimo
-  Unblock-File "bass.dll", "Peggle.exe", "PeggleGame.exe", "cloudflared.exe"
+  Unblock-File "bass.dll", "ddraw.dll", "Peggle.exe", "PeggleGame.exe", "cloudflared.exe"
   if (-not (Test-Path "peggle-online.ini")) { "[online]`r`nsblocca=1" | Set-Content -Encoding ASCII "peggle-online.ini" }
 } finally {
   Remove-Item -Recurse -Force -LiteralPath $tmp -ErrorAction SilentlyContinue

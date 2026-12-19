@@ -152,13 +152,48 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE prev, LPSTR args, int show) {
     }
     if (!mode[0]) return 0;                 // window closed: don't start the game
 
-    // online: windowed, so the status in the title bar ("PRONTO", "CONNESSIONE PERSA") is visible.
-    // Both supported Steam builds use Software\Steam\Peggle. Restore the mode on exit.
-    HKEY gk = 0; DWORD old_mode = 0, old_size = sizeof old_mode, zero = 0; int had_mode = 0;
-    if (strcmp(mode, "off") &&
+    // Display settings, in Software\Steam\Peggle (both supported Steam builds); put back on exit.
+    // - upscaling (cnc-ddraw + FSR, when its ddraw.dll is installed): the game runs "fullscreen" in
+    //   software DirectDraw and cnc-ddraw shows it in a resizable 4:3 window, upscaled on the GPU;
+    // - otherwise online: windowed, so the status in the title bar ("PRONTO", ...) is visible.
+    int cnc = GetPrivateProfileIntA("online", "upscaling", 1, ".\\peggle-online.ini") &&
+              GetFileAttributesA("ddraw.dll") != INVALID_FILE_ATTRIBUTES;
+    HKEY gk = 0; DWORD old_mode = 0, old_3d = 0, sz = 4; int had_mode = 0, had_3d = 0;
+    if ((cnc || strcmp(mode, "off")) &&
         !RegCreateKeyExA(HKEY_CURRENT_USER, "Software\\Steam\\Peggle", 0, 0, 0, KEY_QUERY_VALUE | KEY_SET_VALUE, 0, &gk, 0)) {
-        had_mode = !RegQueryValueExA(gk, "ScreenMode", 0, 0, (BYTE *)&old_mode, &old_size);
-        RegSetValueExA(gk, "ScreenMode", 0, REG_DWORD, (BYTE *)&zero, 4);
+        DWORD want_mode = cnc ? 1 : 0, zero = 0;
+        had_mode = !RegQueryValueExA(gk, "ScreenMode", 0, 0, (BYTE *)&old_mode, &sz); sz = 4;
+        had_3d = !RegQueryValueExA(gk, "Is3D", 0, 0, (BYTE *)&old_3d, &sz);
+        RegSetValueExA(gk, "ScreenMode", 0, REG_DWORD, (BYTE *)&want_mode, 4);
+        if (cnc) RegSetValueExA(gk, "Is3D", 0, REG_DWORD, (BYTE *)&zero, 4);   // cnc-ddraw needs software DirectDraw
+    }
+    {   // under Wine the game must load the ddraw.dll in its folder, not Wine's own
+        HKEY k;
+        if (GetProcAddress(GetModuleHandleA("ntdll.dll"), "wine_get_version") &&
+            !RegCreateKeyExA(HKEY_CURRENT_USER, "Software\\Wine\\AppDefaults\\PeggleGame.exe\\DllOverrides",
+                             0, 0, 0, KEY_SET_VALUE, 0, &k, 0)) {
+            if (cnc) RegSetValueExA(k, "ddraw", 0, REG_SZ, (const BYTE *)"native,builtin", 15);
+            else RegDeleteValueA(k, "ddraw");
+            RegCloseKey(k);
+        }
+    }
+    if (cnc) {   // cnc-ddraw settings: FSR, 4:3, the largest window that fits (whole multiples when possible)
+        RECT wa; SystemParametersInfoA(SPI_GETWORKAREA, 0, &wa, 0);
+        RECT fr = { 0, 0, 800, 600 }; AdjustWindowRect(&fr, WS_OVERLAPPEDWINDOW, FALSE);
+        int aw = wa.right - wa.left - (fr.right - fr.left - 800), ah = wa.bottom - wa.top - (fr.bottom - fr.top - 600);
+        double k = aw / 800.0 < ah / 600.0 ? aw / 800.0 : ah / 600.0;
+        if (k >= 2) k = (int)k;
+        if (k < 1) k = 1;
+        FILE *f = fopen("ddraw.ini", "w");
+        if (f) {
+            fprintf(f, "; scritto da Peggle Online a ogni avvio\n[ddraw]\nwindowed=true\nfullscreen=false\nmaintas=true\n"
+                       "boxing=false\nwidth=%d\nheight=%d\nresizable=true\nborder=true\ncenter_window=1\n"
+                       "shader=Shaders\\interpolation\\fsr.glsl\nrenderer=auto\nvsync=false\nmaxfps=-1\n"
+                       "adjmouse=true\nsavesettings=0\n", (int)(800 * k), (int)(600 * k));
+            fclose(f);
+        }
+        FILE *lg = fopen("peggle-online.log", "a");
+        if (lg) fprintf(lg, "finestrella: upscaling FSR (cnc-ddraw) %dx%d\n", (int)(800 * k), (int)(600 * k)), fclose(lg);
     }
     char cmd[MAX_PATH + 512]; snprintf(cmd, sizeof cmd, "\"%s\\PeggleGame.exe\" %s", dir, args);
     AllowSetForegroundWindow(ASFW_ANY);   // let the game window come to the front
@@ -188,6 +223,10 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE prev, LPSTR args, int show) {
     if (gk) {
         if (had_mode) RegSetValueExA(gk, "ScreenMode", 0, REG_DWORD, (BYTE *)&old_mode, 4);
         else RegDeleteValueA(gk, "ScreenMode");
+        if (cnc) {
+            if (had_3d) RegSetValueExA(gk, "Is3D", 0, REG_DWORD, (BYTE *)&old_3d, 4);
+            else RegDeleteValueA(gk, "Is3D");
+        }
         RegCloseKey(gk);
     }
     if ((log = fopen("peggle-online.log", "a"))) fprintf(log, "finestrella: gioco chiuso, codice %lu\n", rc), fclose(log);

@@ -1036,7 +1036,45 @@ static DWORD WINAPI window_thread(LPVOID unused) {   // makes the game window re
         logf_("finestra ridimensionabile attiva");
     }
 }
+// cnc-ddraw (the ddraw.dll in the game folder) does the upscaling: only give its window the starting size
+static int cnc_ddraw(void) {
+    char p[MAX_PATH] = "";
+    HMODULE m = GetModuleHandleA("ddraw.dll");
+    if (!m || !GetModuleFileNameA(m, p, sizeof p)) return 0;
+    for (char *c = p; *c; c++) *c = (char)tolower((unsigned char)*c);
+    return !strstr(p, "\\system32\\") && !strstr(p, "\\syswow64\\");
+}
+static DWORD WINAPI cnc_size_thread(LPVOID unused) {
+    char v[16]; int cw, ch;
+    GetPrivateProfileStringA("ddraw", "width", "0", v, sizeof v, ".\\ddraw.ini"); cw = atoi(v);
+    GetPrivateProfileStringA("ddraw", "height", "0", v, sizeof v, ".\\ddraw.ini"); ch = atoi(v);
+    if (cw <= GAME_W || ch <= GAME_H) return 0;
+    for (int i = 0; i < 120; i++) {   // up to a minute for the window
+        Sleep(500);
+        HWND h = 0; EnumWindows(find_win, (LPARAM)&h);
+        if (!h) continue;
+        RECT c; GetClientRect(h, &c);
+        if (c.right == cw && c.bottom == ch) return 0;
+        Sleep(1000);
+        RECT r = { 0, 0, cw, ch };
+        AdjustWindowRectEx(&r, GetWindowLongA(h, GWL_STYLE), FALSE, GetWindowLongA(h, GWL_EXSTYLE));
+        int ww = r.right - r.left, wh = r.bottom - r.top;
+        MONITORINFO mi = { sizeof mi };
+        GetMonitorInfoA(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mi);
+        int x = mi.rcWork.left + (mi.rcWork.right - mi.rcWork.left - ww) / 2, y = mi.rcWork.top + (mi.rcWork.bottom - mi.rcWork.top - wh) / 2;
+        SetWindowPos(h, 0, x, y, ww - 1, wh - 1, SWP_NOZORDER | SWP_NOACTIVATE);
+        SetWindowPos(h, 0, x, y, ww, wh, SWP_NOZORDER | SWP_NOACTIVATE);
+        logf_("cnc-ddraw: finestra %dx%d", cw, ch);
+        return 0;
+    }
+    return 0;
+}
 static void scaling_init(void) {
+    if (cnc_ddraw()) {
+        logf_("upscaling con cnc-ddraw: ingrandimento interno spento");
+        CloseHandle(CreateThread(0, 0, cnc_size_thread, 0, 0, 0));
+        return;
+    }
     void **sc = iat_slot("USER32.dll", "ScreenToClient");
     if (sc) o_screen_to_client = swap_ptr(sc, h_screen_to_client);
     CloseHandle(CreateThread(0, 0, window_thread, 0, 0, 0));

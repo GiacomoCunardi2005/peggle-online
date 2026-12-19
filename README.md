@@ -10,7 +10,7 @@ e aprilo con doppio clic. Se Windows dice "PC protetto", clicca *Ulteriori infor
 
 **Linux** (Steam + Proton), incolla nel terminale:
 ```bash
-curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v3.14/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.0/install.sh | bash
 ```
 
 ## 2. Gioca
@@ -27,9 +27,11 @@ Mentre tira l'avversario vedi la sua mira e il suo tiro in diretta; il tuo canno
 
 Nel Duello online ognuno muove solo nel proprio turno; finché l'amico non è collegato nessuno
 dei due può tirare. Giocando online il gioco parte in finestra, così il titolo mostra lo stato.
-La finestra parte già ingrandita (la misura 4:3 più grande che sta sullo schermo, es. 1600x1200
-su 1440p) e si può ridimensionare: l'immagine viene scalata (4:3, con bande nere
-se serve). Per disattivarlo: `finestra_scalabile=0` in `peggle-online.ini`.
+**Upscaling FSR** (da v4.0): il gioco si apre in una finestra grande (la misura 4:3 più grande che sta
+sullo schermo, es. 1600x1200 su 1440p) e ridimensionabile, ingrandito sulla scheda video con AMD FSR
+tramite [cnc-ddraw](https://github.com/FunkyFr3sh/cnc-ddraw) (MIT), fluido come l'originale. Vale anche
+giocando da soli; l'"accelerazione 3D" del gioco viene spenta solo mentre è aperto. Per disattivarlo:
+`upscaling=0` in `peggle-online.ini`.
 
 Se la connessione cade la partita va **in pausa** (anche la pallina in volo si ferma) e il titolo
 dice *CONNESSIONE PERSA*. Quando l'altro torna, il tiro interrotto viene rigiocato dall'inizio
@@ -41,7 +43,8 @@ Per giocare da soli c'è il pulsante **Gioca da solo**. La mod rende selezionabi
 e i dieci personaggi fin da subito. Per usare i blocchi della progressione originale,
 imposta `sblocca=0` nella sezione `[online]` di `peggle-online.ini`.
 
-**Togliere la mod:** Steam → Peggle → Proprietà → File installati → *Verifica integrità dei file*.
+**Togliere la mod:** Steam → Peggle → Proprietà → File installati → *Verifica integrità dei file*,
+poi cancella `ddraw.dll` dalla cartella del gioco.
 
 ## Come funziona
 - Chi ospita apre un tunnel Cloudflare gratuito (`cloudflared.exe`, avviato e chiuso col gioco):
