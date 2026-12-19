@@ -789,14 +789,37 @@ static BOOL CALLBACK find_win(HWND h, LPARAM p) {
     if (pid == GetCurrentProcessId() && IsWindowVisible(h)) { *(HWND *)p = h; return FALSE; }
     return TRUE;
 }
-static void set_title(const char *s) {
-    snprintf(status, sizeof status, "Peggle Online %s - %s", is_host ? "(host)" : "(ospite)", s);
-    logf_("%s", status);
+// The title shows how long the current state has lasted ("... - 1:23"), except once connected.
+static CRITICAL_SECTION tlock;
+static DWORD status_since;
+static int status_timer;
+static void show_title(void) {
+    char t[240];
+    EnterCriticalSection(&tlock);
+    if (status_timer) {
+        DWORD sec = (GetTickCount() - status_since) / 1000;
+        snprintf(t, sizeof t, "%s - %lu:%02lu", status, (unsigned long)(sec / 60), (unsigned long)(sec % 60));
+    } else snprintf(t, sizeof t, "%s", status);
+    LeaveCriticalSection(&tlock);
     HWND h = 0; EnumWindows(find_win, (LPARAM)&h);
-    if (h) SetWindowTextA(h, status);
+    if (h && t[0]) SetWindowTextA(h, t);
 }
-static DWORD WINAPI title_thread(LPVOID unused) {   // the game sets its own title later
-    for (;;) { Sleep(2000); HWND h = 0; EnumWindows(find_win, (LPARAM)&h); if (h && status[0]) SetWindowTextA(h, status); }
+static void set_title(const char *s) {
+    char t[200];
+    snprintf(t, sizeof t, "Peggle Online %s - %s", is_host ? "(host)" : "(ospite)", s);
+    EnterCriticalSection(&tlock);
+    int changed = strcmp(t, status) != 0;
+    if (changed) {
+        strcpy(status, t);
+        status_since = GetTickCount();
+        status_timer = !strstr(s, "connesso");   // "amico connesso", "connesso all'host": no timer
+    }
+    LeaveCriticalSection(&tlock);
+    if (changed) logf_("%s", t);
+    show_title();
+}
+static DWORD WINAPI title_thread(LPVOID unused) {   // the game sets its own title later; also ticks the timer
+    for (;;) { Sleep(1000); show_title(); }
 }
 
 // ---------------------------------------------------------------- config / init
@@ -850,6 +873,7 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID r) {
     }
     o_set_music_tempo = hook(game->set_music_tempo, h_set_music_tempo, 6);
     if (!enabled) return TRUE;
+    InitializeCriticalSection(&tlock);
     InitializeCriticalSection(&qlock);
     InitializeCriticalSection(&slock);
     oev = CreateEventA(0, FALSE, FALSE, 0);
