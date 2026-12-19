@@ -1,6 +1,7 @@
 #!/bin/sh
 # Builds bass.dll (proxy + mod) and PeggleLauncher.exe with Zig (https://ziglang.org, 0.17.1),
 # exactly as the installers do on the player's PC. ZIG=/path/to/zig to use a specific one.
+# stop at the first error
 set -e
 cd "$(dirname "$0")"
 ZIG=${ZIG:-zig}

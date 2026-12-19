@@ -1,6 +1,14 @@
 // Peggle Online launcher: installed as Peggle.exe (Nights / Extreme: PeggleNights.exe / PeggleExtreme.exe), so Steam starts it.
 // Asks Host / Join (4-digit code) / Solo, writes peggle-online.ini, then runs
 // the real game (PeggleGame.exe) and waits for it so Steam sees it running.
+//
+// Flow:
+//   1. check that PeggleGame.exe exists and is a build the mod knows (else: start it in solo mode);
+//   2. small window with three choices. Host: reserve a free 4-digit code on ntfy.sh (on a background
+//      thread, the window stays responsive) and show it. Join: take the 4 digits typed in. Solo: offline;
+//   3. write the choice into peggle-online.ini, where the mod (bass.dll) reads it when the game starts;
+//   4. adjust a few per-user display / audio settings, start the game, wait for it, put the settings back.
+// Closing the small window without choosing does not start the game.
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -8,20 +16,23 @@
 #include "ntfy.h"
 #include "game_build.h"
 
-#define INI ".\\peggle-online.ini"
-enum { ID_HOST = 1, ID_JOIN, ID_SOLO, ID_CODE };
-static HWND edit;
-static char mode[8];
+#define INI ".\\peggle-online.ini"                 // in the game folder (the current directory, see WinMain)
+enum { ID_HOST = 1, ID_JOIN, ID_SOLO, ID_CODE };    // control ids of the buttons and the code box
+static HWND edit;                                   // the 4-digit code box
+static char mode[8];                                // chosen mode: "host", "join", "off"; empty = window closed
 
+// Writes key=value in the [online] section of peggle-online.ini.
 static void set(const char *k, const char *v) { WritePrivateProfileStringA("online", k, v, INI); }
 
+// Current time in seconds (Windows FILETIME counts 100-ns intervals), to expire a reused code after 3 h.
 static long long now_s(void) { FILETIME f; GetSystemTimeAsFileTime(&f); return (((long long)f.dwHighDateTime << 32) | f.dwLowDateTime) / 10000000; }
 
-#define WM_HOSTED (WM_APP + 1)
+#define WM_HOSTED (WM_APP + 1)   // host_thread -> window: wParam 1 = code reserved, lParam = internet reachable
 static HWND win, status_txt, buttons[3];
-static char code[8], hostid[40];
-static int reused;
+static char code[8], hostid[40];   // the reserved code; random id that marks our messages on ntfy.sh
+static int reused;                 // 1 = same code as the last session (game restarted)
 
+// Greys out the window while a code is being reserved and shows what is going on.
 static void busy(int on, const char *txt) {
     for (int i = 0; i < 3; i++) EnableWindow(buttons[i], !on);
     EnableWindow(edit, !on);
@@ -31,6 +42,8 @@ static void busy(int on, const char *txt) {
 // Reserve a code: free = no message in the last 12 h. Write "R <hostid>", read
 // back, and keep it only if ours is the oldest message (two hosts racing for the
 // same code both see the same order). Runs off the UI thread.
+// Up to 10 candidate codes, spread over 0000-9999 from a random start (7919 is a prime, so the steps
+// never repeat). If ntfy.sh never answered, the window says "no internet" instead of "no free code".
 static DWORD WINAPI host_thread(LPVOID unused) {
     static char buf[16384]; char prev[8], when[32], owner[40], body[64];
     GetPrivateProfileStringA("online", "code", "", prev, sizeof prev, INI);
@@ -62,6 +75,7 @@ static DWORD WINAPI host_thread(LPVOID unused) {
     return 0;
 }
 
+// Back on the UI thread once host_thread is done: show the code (or the error) and close the window.
 static void hosted(HWND w, int ok, int net) {
     if (!ok) {
         busy(0, "");
@@ -83,6 +97,8 @@ static void hosted(HWND w, int ok, int net) {
     DestroyWindow(w);
 }
 
+// Window procedure of the small window: buttons (WM_COMMAND), the result of the code reservation
+// (WM_HOSTED), closing. Destroying the window ends the message loop in WinMain.
 static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     if (m == WM_COMMAND) {
         int id = LOWORD(wp);
@@ -106,6 +122,7 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     return DefWindowProcA(w, m, wp, lp);
 }
 
+// Creates one child control (static text, button, edit box) with the standard GUI font.
 static HWND ctl(HWND p, const char *cls, const char *txt, DWORD style, int x, int y, int w, int h, int id) {
     HWND c = CreateWindowExA(!strcmp(cls, "EDIT") ? WS_EX_CLIENTEDGE : 0, cls, txt, WS_CHILD | WS_VISIBLE | style,
                              x, y, w, h, p, (HMENU)(INT_PTR)id, 0, 0);
@@ -113,13 +130,16 @@ static HWND ctl(HWND p, const char *cls, const char *txt, DWORD style, int x, in
     return c;
 }
 
+// Entry point. args are Steam's command-line arguments: passed on to the game unchanged.
 int WINAPI WinMain(HINSTANCE hi, HINSTANCE prev, LPSTR args, int show) {
     char dir[MAX_PATH]; GetModuleFileNameA(0, dir, MAX_PATH);
+    // Work in the game folder whatever directory Steam started us from.
     *strrchr(dir, '\\') = 0; SetCurrentDirectoryA(dir);
     if (GetFileAttributesA("PeggleGame.exe") == INVALID_FILE_ATTRIBUTES) {
         MessageBoxA(0, "PeggleGame.exe not found: run the Peggle Online installer again.", "Peggle Online", MB_ICONERROR);
         return 1;
     }
+    // Unknown build (an update, another edition): the addresses would be wrong, so no online play.
     char hex[65] = "";
     GameBuild build = identify_game("PeggleGame.exe", hex);
     if (build == GAME_UNKNOWN) {
@@ -147,13 +167,15 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE prev, LPSTR args, int show) {
         ctl(w, "STATIC", "Then in Peggle: Duel -> Play a Friend", 0, 20, 190, 260, 18, 0);
         SetForegroundWindow(w);
 
+        // Standard message loop; IsDialogMessage gives Tab / Enter keyboard navigation between controls.
         MSG m;
         while (GetMessageA(&m, 0, 0, 0) > 0)
             if (!IsDialogMessageA(w, &m)) { TranslateMessage(&m); DispatchMessageA(&m); }
     }
     if (!mode[0]) return 0;                 // window closed: don't start the game
 
-    // Display settings, in Software\Steam\Peggle (both supported Steam builds); put back on exit.
+    // Display settings, in the game's own registry key (Software\Steam\Peggle, \PeggleNights, \PeggleExtreme),
+    // read by the game at start-up; the previous values are saved here and put back when the game exits.
     // - upscaling (cnc-ddraw + FSR, when its ddraw.dll is installed): the game runs "fullscreen" in
     //   software DirectDraw and cnc-ddraw shows it in a resizable 4:3 window, upscaled on the GPU;
     // - otherwise online: windowed, so the status in the title bar ("READY", ...) is visible.
@@ -169,6 +191,7 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE prev, LPSTR args, int show) {
         if (cnc) RegSetValueExA(gk, "Is3D", 0, REG_DWORD, (BYTE *)&zero, 4);   // cnc-ddraw needs software DirectDraw
     }
     {   // under Wine the game must load the ddraw.dll in its folder, not Wine's own
+        // (a per-program "DLL override"; ntdll exporting wine_get_version is how a program knows it runs on Wine)
         HKEY k;
         if (GetProcAddress(GetModuleHandleA("ntdll.dll"), "wine_get_version") &&
             !RegCreateKeyExA(HKEY_CURRENT_USER, "Software\\Wine\\AppDefaults\\PeggleGame.exe\\DllOverrides",
@@ -179,6 +202,8 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE prev, LPSTR args, int show) {
         }
     }
     if (cnc) {   // cnc-ddraw settings: FSR, 4:3, the largest window that fits (whole multiples when possible)
+        // k = scale factor: the window's work area divided by 800x600, rounded down to an integer from 2x
+        // up (integer scaling keeps pixels crisp); ddraw.ini is rewritten every start so it follows the screen.
         RECT wa; SystemParametersInfoA(SPI_GETWORKAREA, 0, &wa, 0);
         RECT fr = { 0, 0, 800, 600 }; AdjustWindowRect(&fr, WS_OVERLAPPEDWINDOW, FALSE);
         int aw = wa.right - wa.left - (fr.right - fr.left - 800), ah = wa.bottom - wa.top - (fr.bottom - fr.top - 600);
@@ -196,6 +221,7 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE prev, LPSTR args, int show) {
         FILE *lg = fopen("peggle-online.log", "a");
         if (lg) fprintf(lg, "launcher: FSR upscaling (cnc-ddraw) %dx%d\n", (int)(800 * k), (int)(600 * k)), fclose(lg);
     }
+    // The real game, with Steam's arguments.
     char cmd[MAX_PATH + 512]; snprintf(cmd, sizeof cmd, "\"%s\\PeggleGame.exe\" %s", dir, args);
     AllowSetForegroundWindow(ASFW_ANY);   // let the game window come to the front
     // Inside Steam's Linux runtime, Proton's winepulse makes DirectSoundCreate hang ~60 s at start
@@ -211,6 +237,7 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE prev, LPSTR args, int show) {
             RegCloseKey(k);
         }
     }
+    // Start the game and wait: Steam shows the game as running for as long as this launcher runs.
     STARTUPINFOA si = { sizeof si }; PROCESS_INFORMATION pi;
     FILE *log = fopen("peggle-online.log", "a");
     if (log) fprintf(log, "launcher: starting %s (mode=%s)\n", cmd, mode), fclose(log);
@@ -221,6 +248,7 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE prev, LPSTR args, int show) {
     }
     WaitForSingleObject(pi.hProcess, INFINITE);
     DWORD rc = 0; GetExitCodeProcess(pi.hProcess, &rc);
+    // Game closed: restore the display settings exactly as they were (or remove values we created).
     if (gk) {
         if (had_mode) RegSetValueExA(gk, "ScreenMode", 0, REG_DWORD, (BYTE *)&old_mode, 4);
         else RegDeleteValueA(gk, "ScreenMode");

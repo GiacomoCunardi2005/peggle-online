@@ -1,6 +1,7 @@
 #!/bin/sh
 # release.sh vX.Y : point the installers and the README at tag vX.Y (then commit, tag and push).
 # Nothing is built here: the installers compile the mod on each player's PC from that tag's source.
+# Usage: ./release.sh v4.4, then commit, `git tag v4.4`, push, and create the GitHub release with the .cmd files.
 set -e
 cd "$(dirname "$0")"
 sed -i "s/^TAG=.*/TAG=$1/" install.sh

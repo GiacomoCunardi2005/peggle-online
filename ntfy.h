@@ -1,6 +1,14 @@
 // Code -> tunnel address exchange through ntfy.sh (free, no account).
-// The host publishes its tunnel host name to topic peggle-online-v1-<code>,
+// The host publishes its tunnel host name to a topic derived from the code (see topic_of),
 // the guest reads the newest message of that topic (ntfy keeps them ~12 h).
+//
+// ntfy.sh is a public publish/subscribe service: anyone can POST a text message to
+// https://ntfy.sh/<topic> and anyone can read the topic's recent messages. We use it as a tiny
+// rendezvous point, so no server of our own is needed. Everything here goes over HTTPS (WinHTTP).
+//
+// This header also holds the cryptography both programs share (key derivation, HMAC, and the big-number
+// arithmetic for SPEKE). It is included by mod.c and launcher.c; everything is static (one copy each).
+// All primitives come from Windows' own crypto library (bcrypt) except the modular exponentiation.
 #include <winhttp.h>
 #include <bcrypt.h>
 #include <ctype.h>
@@ -11,12 +19,15 @@
 // with a second key: someone without the code can neither read the topic by
 // guessing cheaply nor pass the handshake. 4 digits are still only 10000
 // choices: this stops casual intruders, not a determined brute force.
+// PBKDF2-HMAC-SHA256 with 200,000 iterations: turns the 4-digit code into n bytes. Different salts give
+// unrelated keys (one for the topic name, one for authentication), so knowing one reveals nothing of the other.
 static void pbkdf2(const char *code, const char *salt, unsigned char *out, int n) {
     BCRYPT_ALG_HANDLE a;
     BCryptOpenAlgorithmProvider(&a, BCRYPT_SHA256_ALGORITHM, 0, BCRYPT_ALG_HANDLE_HMAC_FLAG);
     BCryptDeriveKeyPBKDF2(a, (PUCHAR)code, (ULONG)strlen(code), (PUCHAR)salt, (ULONG)strlen(salt), 200000, out, n, 0);
     BCryptCloseAlgorithmProvider(a, 0);
 }
+// HMAC-SHA256(key, msg) -> 32 bytes. Used for the SPEKE generator, the session key and the proofs.
 static void hmac256(const unsigned char *key, int kn, const unsigned char *msg, int mn, unsigned char out[32]) {
     BCRYPT_ALG_HANDLE a; BCRYPT_HASH_HANDLE h;
     BCryptOpenAlgorithmProvider(&a, BCRYPT_SHA256_ALGORITHM, 0, BCRYPT_ALG_HANDLE_HMAC_FLAG);
@@ -25,6 +36,8 @@ static void hmac256(const unsigned char *key, int kn, const unsigned char *msg, 
     BCryptFinishHash(h, out, 32, 0);
     BCryptDestroyHash(h); BCryptCloseAlgorithmProvider(a, 0);
 }
+// Topic name for a code: "peggle-online-" + 32 hex chars of a code-derived key. The name does not
+// contain the code, so reading topic names on ntfy.sh doesn't reveal codes.
 static void topic_of(const char *code, char *out /* 48 */) {
     unsigned char k[16]; pbkdf2(code, "peggle-online topic v3", k, 16);
     strcpy(out, "peggle-online-");
@@ -32,6 +45,8 @@ static void topic_of(const char *code, char *out /* 48 */) {
 }
 
 // HTTPS GET (body == 0) or POST to host+path. Returns bytes read, -1 on error.
+// The answer (at most n-1 bytes, zero-terminated) goes to out if given. 5-second timeouts, and the
+// system proxy settings are respected. Anything but HTTP 200 counts as an error.
 static int https(const wchar_t *host, const char *p, const char *body, char *out, int n) {
     wchar_t wp[256];
     MultiByteToWideChar(CP_ACP, 0, p, -1, wp, 256);
@@ -58,6 +73,8 @@ static int https(const wchar_t *host, const char *p, const char *body, char *out
 }
 
 // POST body (body != 0) or GET the cached messages of the code's topic.
+// GET asks for every message of the last 12 hours, one JSON object per line ("poll=1": answer at once
+// instead of keeping the connection open). The topic name is cached because PBKDF2 is slow on purpose.
 static int ntfy(const char *code, const char *body, char *out, int n) {
     static char topic[48], for_code[8];
     if (strcmp(for_code, code)) { topic_of(code, topic); strcpy(for_code, code); }
@@ -67,6 +84,8 @@ static int ntfy(const char *code, const char *body, char *out, int n) {
 }
 
 // does the name resolve on public DNS yet? (asked over HTTPS, so no local cache gets an NXDOMAIN)
+// Asking the PC's own resolver too early would make it remember "does not exist" for a while; Google's
+// DNS-over-HTTPS API answers with JSON: Status 0 = found, and an "Answer" section = it has an address.
 static int dns_ready(const char *name) {
     char p[200], out[2048];
     snprintf(p, sizeof p, "/resolve?name=%s&type=A", name);
@@ -79,6 +98,8 @@ static int dns_ready(const char *name) {
 // The code belongs to whoever wrote the oldest message still cached: two hosts
 // picking the same code at once agree on who got it, and only the owner's
 // addresses are used.
+// Accept only "<letters, digits, dashes>.trycloudflare.com" (max 120 chars): whatever someone posts on
+// the topic can never make the guest connect anywhere else or pass odd characters to cloudflared.
 static int valid_tunnel(const char *h) {
     size_t n = strlen(h), k = strlen(".trycloudflare.com");
     if (n <= k || n > 120 || strcmp(h + n - k, ".trycloudflare.com")) return 0;
@@ -86,6 +107,7 @@ static int valid_tunnel(const char *h) {
     return 1;
 }
 // next message text after *p, 0 when none
+// (A minimal reader of ntfy's JSON: finds each "message":"..." field; our messages contain no quotes.)
 static int next_msg(const char **p, char *msg, int n) {
     const char *q = strstr(*p, "\"message\":\"");
     if (!q) return 0;
@@ -94,12 +116,14 @@ static int next_msg(const char **p, char *msg, int n) {
     msg[i] = 0; *p = q;
     return 1;
 }
+// The owner of the code = the hostid in the oldest R or T message. Returns 0 if the topic is empty.
 static int code_owner(const char *resp, char *owner, int n) {
     char msg[256], kind, id[40]; const char *p = resp;
     while (next_msg(&p, msg, sizeof msg))
         if (sscanf(msg, "%c %39s", &kind, id) == 2 && (kind == 'R' || kind == 'T')) { snprintf(owner, n, "%s", id); return 1; }
     return 0;
 }
+// Guest: the newest valid tunnel address published by the code's owner (messages by others are ignored).
 static int code_lookup(const char *resp, char *out, int n) {
     char owner[40], msg[256], kind, id[40], host[160]; const char *p = resp;
     out[0] = 0;
@@ -109,6 +133,7 @@ static int code_lookup(const char *resp, char *out, int n) {
             snprintf(out, n, "%s", host);   // newest wins
     return out[0] != 0;
 }
+// bytes random bytes from the system's secure generator, as 2*bytes hex characters (e.g. the hostid).
 static void random_hex(char *out, int bytes) {
     unsigned char b[32]; BCryptGenRandom(0, b, bytes, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
     for (int i = 0; i < bytes; i++) sprintf(out + 2 * i, "%02x", b[i]);
@@ -120,8 +145,10 @@ static void random_hex(char *out, int bytes) {
 // guesses against offline: every guess costs one connection (and the host stops after 20).
 // ponytail: plain Montgomery modexp, not constant time; fine for a game handshake.
 #include <stdint.h>
+// Numbers are 2048 bits = 64 "limbs" of 32 bits, least significant limb first.
 #define BN 64                                  // 32-bit limbs, little endian
 typedef uint32_t limb;
+// The prime p of RFC 3526 group 14, a standard, well-studied "safe prime" (p = 2q + 1, q prime).
 static const char MODP14[] =
 "FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD129024E088A67CC74020BBEA63B139B22514A08798E3404DD"
 "EF9519B3CD3A431B302B0A6DF25F14374FE1356D6D51C245E485B576625E7EC6F44C42E9A637ED6B0BFF5CB6F406B7ED"
@@ -129,7 +156,7 @@ static const char MODP14[] =
 "83655D23DCA3AD961C62F356208552BB9ED529077096966D670C354E4ABC9804F1746C08CA18217C32905E462E36CE3B"
 "E39E772C180E86039B2783A2EC07A28FB5C55DF06F4C52C9DE2BCBF6955817183995497CEA956AE515D2261898FA0510"
 "15728E5A8AACAA68FFFFFFFFFFFFFFFF";
-static limb bn_p[BN], bn_rr[BN], bn_pinv;
+static limb bn_p[BN], bn_rr[BN], bn_pinv;      // p, R^2 mod p (R = 2^2048), -p^-1 mod 2^32 (Montgomery constants)
 
 static void bn_from_bytes(limb *r, const unsigned char *b) {   // 256 bytes big endian
     for (int i = 0; i < BN; i++) { const unsigned char *q = b + 256 - 4 * (i + 1); r[i] = (limb)q[0] << 24 | q[1] << 16 | q[2] << 8 | q[3]; }
@@ -137,6 +164,7 @@ static void bn_from_bytes(limb *r, const unsigned char *b) {   // 256 bytes big 
 static void bn_to_bytes(unsigned char *b, const limb *r) {
     for (int i = 0; i < BN; i++) { unsigned char *q = b + 256 - 4 * (i + 1); q[0] = r[i] >> 24; q[1] = r[i] >> 16; q[2] = r[i] >> 8; q[3] = r[i]; }
 }
+// -1 / 0 / 1 like memcmp, comparing from the most significant limb.
 static int bn_cmp(const limb *a, const limb *b) {
     for (int i = BN - 1; i >= 0; i--) if (a[i] != b[i]) return a[i] < b[i] ? -1 : 1;
     return 0;
@@ -145,6 +173,8 @@ static void bn_sub(limb *a, const limb *b) {   // a -= b
     uint64_t br = 0;
     for (int i = 0; i < BN; i++) { uint64_t d = (uint64_t)a[i] - b[i] - br; a[i] = (limb)d; br = (d >> 32) & 1; }
 }
+// One-time setup: parse p from hex and compute the constants Montgomery multiplication needs.
+// pinv: Newton's iteration doubles the correct bits each round (5 rounds = 32 bits) of p^-1 mod 2^32.
 static void bn_init(void) {
     if (bn_pinv) return;
     unsigned char b[256];
@@ -160,6 +190,9 @@ static void bn_init(void) {
         if (top || bn_cmp(bn_rr, bn_p) >= 0) bn_sub(bn_rr, bn_p);
     }
 }
+// Montgomery multiplication: r = a*b/R mod p, using only multiplications and shifts (no slow division).
+// Numbers kept "in Montgomery form" (x*R mod p) multiply into Montgomery form again; bn_pow converts
+// in and out. Standard word-by-word (CIOS) algorithm, with two extra limbs for the carries.
 static void bn_mont(limb *r, const limb *a, const limb *b) {   // r = a*b/R mod p
     limb t[BN + 2] = {0};
     for (int i = 0; i < BN; i++) {
@@ -175,6 +208,7 @@ static void bn_mont(limb *r, const limb *a, const limb *b) {   // r = a*b/R mod 
     memcpy(r, t, BN * sizeof(limb));
 }
 // r = base^e mod p, e big endian of n bytes; all values plain (not Montgomery)
+// Square-and-multiply, scanning the exponent's bits from the most significant one.
 static void bn_pow(limb *r, const limb *base, const unsigned char *e, int n) {
     limb b[BN], x[BN], one[BN] = {1};
     bn_init();
@@ -185,6 +219,8 @@ static void bn_pow(limb *r, const limb *base, const unsigned char *e, int n) {
     bn_mont(r, x, one);
 }
 // valid public value: 1 < y < p-1 and y in the order-q subgroup (y^q == 1)
+// Rejecting 0, 1, p-1 and values outside the subgroup stops a malicious peer from forcing the shared
+// secret into a tiny set of values it could guess.
 static int bn_valid(const limb *y) {
     limb one[BN] = {1}, pm1[BN], r[BN]; unsigned char q[256];
     bn_init();

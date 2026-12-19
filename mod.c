@@ -1,7 +1,33 @@
 // Peggle Deluxe 1.01 / 1.0.2, Peggle Nights and Peggle Extreme (Steam) - online Duel mod.
-// Built as a bass.dll proxy: every BASS_* export forwards to bass_orig.dll (bass.spec).
-// Addresses are for the exact game builds identified in game_build.h (base 0x400000).
-// See DESIGN.md for the design.
+//
+// HOW IT GETS INTO THE GAME
+//   The game loads "bass.dll" (the BASS audio library) from its own folder by name. This file is
+//   compiled into a replacement bass.dll: every BASS_* function is forwarded untouched to the real
+//   library, renamed bass_orig.dll (see bass.def), so sound works as before. Windows runs DllMain
+//   below when the DLL is loaded; that is where the mod checks the game build and installs its hooks.
+//
+// WHAT IT DOES
+//   1. Unlocks Duel (and, where known, levels / characters) by patching a few bytes of the game.
+//   2. Connects two copies of the game (host and guest) over TCP, normally through a Cloudflare
+//      tunnel found via a 4-digit code (see ntfy.h), and authenticates them with that code (SPEKE).
+//   3. Keeps the Duel identical on both PCs: at the start of every turn the host sends a full
+//      snapshot of the board; when someone shoots, the other PC gets the board at the moment of the
+//      shot plus every click during the flight, and replays the shot step by step (the game's
+//      physics is deterministic, which is how its own "Instant Replay" works).
+//   4. Shows the connection status in the window title and (optionally) makes the window resizable.
+//
+// ADDRESSES
+//   Every number like 0x00410e10 below is a location inside one exact build of the game, identified by
+//   the SHA-256 of its executable (game_build.h). The game is not relocated (base 0x400000, no ASLR),
+//   so the addresses are stable for that build. A different build gets GAME_UNKNOWN and the mod stays off.
+//
+// THREADS
+//   - The game's own thread runs our hooks (h_board_update & co.): all game state is touched only there.
+//   - net_thread accepts / makes connections; each live connection has a reader (session) and a
+//     sender (sender_thread). They talk to the game thread only through two message queues.
+//   - host_tunnel_thread keeps cloudflared alive and publishes its address; title_thread refreshes the title.
+//
+// See DESIGN.md for the reasoning behind the design.
 #include <winsock2.h>
 #include <windows.h>
 #include <stdio.h>
@@ -12,12 +38,30 @@
 #include "ntfy.h"
 #include "game_build.h"
 
+// Short names for the byte / 32-bit word types used all over the game's memory layout.
 typedef unsigned char u8;
 typedef unsigned int u32;
 
 // ---------------------------------------------------------------- game layout
+// The game's objects (as named in PopCap's code): the App owns the current Board (the playfield
+// widget); the Board owns a LogicMgr (the rules: whose turn, state of the shot, cannon angle...).
+// LOGIC_STATE is the LogicMgr's state machine: 1 = aiming ("PreShot"), 2 = ball in flight, 3 = pegs
+// clearing, 6 = turn passing, ... ; it sits at the same offset in every supported build.
 #define LOGIC_STATE    0x004               // 1 PreShot, 2 Shot, 3 PostShot ... (same in every build)
 
+// Everything that differs between game builds. One entry per build in layouts[] below; a field left 0
+// means "not known / not needed for this build" and the code skips it.
+//   app_ptr            global variable holding the App* (the game's main object)
+//   datawriter_vtbl    vtable of DataWriter, the game's growable byte buffer (used by snapshots)
+//   audio_backend      global holding the BASS instance; set_music_tempo = function that uses it (hooked)
+//   board_update       Board::Update, called every frame: our main hook (network + turn logic)
+//   logic_update       LogicMgr::Update, one game logic step (100 per second): counts steps, replays clicks
+//   beginshot          LogicMgr::BeginShot, the moment a ball is fired: we send the shot to the friend
+//   mousedown...wheel  LogicMgr's mouse handlers: blocked when it is not the local player's turn
+//   get/set_syncpoint  Board::GetSyncPoint / SetSyncPoint: save / restore the whole board (Instant Replay)
+//   set_gun_angle      sets the cannon angle: shows the opponent's aim live
+//   *_lock, character_*  bytes patched to unlock Duel, levels, challenges and characters
+//   mousemove_len, mousedrag_len  how many bytes of those functions' first instructions hook() must move
 typedef struct {
     u32 app_ptr, datawriter_vtbl;
     u32 audio_backend, set_music_tempo;
@@ -34,6 +78,8 @@ typedef struct {
     u32 board_vtbl;
 } GameLayout;
 
+// The tables themselves. Deluxe 1.01 / 1.0.2 come from studying the Steam binaries (with the community
+// decompilations "Thunderball" and "Haggle" as a map); the comments on Nights and Extreme say where theirs come from.
 static const GameLayout layouts[] = {
     [GAME_101] = {
         .app_ptr = 0x00687394, .datawriter_vtbl = 0x0060db08,
@@ -90,12 +136,19 @@ static const GameLayout layouts[] = {
         .app_board = 0x7b8, .board_logic = 0x154, .l_isduel = 0x124, .l_player = 0x128, .l_angle = 0x0e0,
     },
 };
-static const GameLayout *game;
+static const GameLayout *game;   // the entry for the running build, chosen in DllMain
 
 enum { ST_PRESHOT = 1 };
 
+// The game's DataWriter object, as far as we use it: mem points to the bytes, pos is how many were
+// written. GetSyncPoint returns one filled with the whole board; to restore, we build one on the stack
+// around a received buffer and hand it to SetSyncPoint (which only reads mem/pos/len).
 typedef struct { void *vtbl; void *file; u8 *mem; u32 pos; u32 len; u8 b14; int i18; } DataWriter;
 
+// Signatures of the game functions we call or hook in Deluxe / Extreme. They are C++ methods compiled by
+// MSVC: "__thiscall" = the object pointer ("this") travels in the ECX register, the rest on the stack.
+// Our hooks are written as __fastcall (first two arguments in ECX, EDX) so that ECX lands in "self";
+// the EDX argument ("edx") is a dummy that is never used.
 typedef void  (__thiscall *Void_t)(void *);
 typedef void  (__thiscall *BeginShot_t)(void *, char);
 typedef char  (__thiscall *MouseDown_t)(void *, int, int, int, char, char);
@@ -107,6 +160,7 @@ typedef char  (__thiscall *SetSyncPoint_t)(void *, DataWriter *, char);
 typedef void  (__thiscall *SetGunAngle_t)(void *, float);
 typedef void  (__thiscall *SetMusicTempo_t)(void *, double);
 
+// Trampolines returned by hook(): calling them runs the original game function.
 static Void_t       o_board_update, o_logic_update;
 static BeginShot_t  o_beginshot;
 static MouseDown_t  o_mousedown;
@@ -115,20 +169,30 @@ static MouseXY_t    o_mousemove, o_mousedrag;
 static MouseWheel_t o_mousewheel;
 static SetMusicTempo_t o_set_music_tempo;
 
+// Small accessors. l is always a LogicMgr*.
+//   board()      the current Board (0 while in menus)
+//   st(l)        state of the shot (see LOGIC_STATE)
+//   cur(l)       index of the player whose turn it is: 0 = left (host), 1 = right (guest)
+//   duel(l)      1 when this board is a two-player Duel
 static char *board(void) { char *app = *(char **)game->app_ptr; return app ? *(char **)(app + game->app_board) : 0; }
 static int  st(char *l)  { return *(int *)(l + LOGIC_STATE); }
 static int  cur(char *l) { return *(int *)(l + game->l_player); }
 static int  duel(char *l) { return l && *(u8 *)(l + game->l_isduel); }
-// states that belong to a shot in flight / its aftermath
+// States that belong to a shot in flight or to its aftermath (pegs clearing, turn passing, Zen Ball...):
+// while in one of these the shot is still "open" and clicks belong to it.
 static int shot_state(int s) { return s == 2 || s == 3 || s == 4 || s == 6 || s == 7 || s == 10; }
 
 // ---------------------------------------------------------------- log
+// Appends one line to peggle-online.log in the game folder. Opened and closed every time so the file
+// is complete even if the game crashes; the log is small, so the cost does not matter.
 static void logf_(const char *fmt, ...) {
     FILE *f = fopen("peggle-online.log", "a"); if (!f) return;
     va_list a; va_start(a, fmt); vfprintf(f, fmt, a); va_end(a); fputc('\n', f); fclose(f);
 }
 
 // ---------------------------------------------------------------- hooks
+// Overwrites n bytes of the game's code at address at. Code pages are read-only, so the protection is
+// lifted for the write and put back; the CPU's instruction cache is flushed so the new bytes are used.
 static void patch(u32 at, const u8 *b, int n) {
     DWORD old;
     if (!at) return;                     // not known for this build
@@ -138,8 +202,13 @@ static void patch(u32 at, const u8 *b, int n) {
     FlushInstructionCache(GetCurrentProcess(), (void *)at, n);
 }
 
-// 5-byte jmp detour. n = whole prologue instructions moved to the trampoline,
-// checked by hand per target. Only Board::Update has a rel32 call in it (offset 3).
+// Classic "detour" hook. The first bytes of the game function at `at` are replaced by a 5-byte
+// JMP to our function fn. The bytes overwritten are copied first into a small executable block (the
+// "trampoline"), followed by a JMP back to the rest of the original; calling the trampoline therefore
+// runs the original function unchanged. n must cover whole instructions (never cut one in half): it is
+// checked by hand for every target, which is why the lengths sit in the layout tables. Copied code must
+// not contain jumps/calls relative to their own address, because they would point elsewhere once moved:
+// only Board::Update has one (a rel32 CALL at offset 3), and it is re-aimed below. Returns the trampoline.
 static void *hook(u32 at, void *fn, int n) {
     u8 *t = VirtualAlloc(0, 32, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
     u8 *p = (u8 *)at; DWORD old;
@@ -148,8 +217,10 @@ static void *hook(u32 at, void *fn, int n) {
         u32 dst = at + 8 + *(int *)(p + 4);
         *(int *)(t + 4) = (int)(dst - ((u32)t + 8));
     }
+    // JMP back to the first instruction we did not copy (0xE9 = JMP rel32)
     t[n] = 0xE9; *(int *)(t + n + 1) = (int)((at + n) - ((u32)t + n + 5));
     VirtualProtect(p, n, PAGE_EXECUTE_READWRITE, &old);
+    // now overwrite the original start: JMP to our hook, the leftover bytes become NOPs (0x90)
     p[0] = 0xE9; *(int *)(p + 1) = (int)((u32)fn - (at + 5));
     for (int i = 5; i < n; i++) p[i] = 0x90;
     VirtualProtect(p, n, old, &old);
@@ -157,7 +228,9 @@ static void *hook(u32 at, void *fn, int n) {
     return t;
 }
 
-// The original tempo setter dereferences the shared BASS instance unconditionally.
+// The game's "change music tempo" function uses the BASS instance without checking it exists. When the
+// audio fails to start (seen under Wine/Proton) that crashed the game at the end of a level; with this
+// hook the tempo change is simply skipped (and logged once).
 static void __fastcall h_set_music_tempo(void *self, void *edx, double tempo) {
     if (*(void *volatile *)game->audio_backend) {
         o_set_music_tempo(self, tempo);
@@ -168,17 +241,32 @@ static void __fastcall h_set_music_tempo(void *self, void *edx, double tempo) {
 }
 
 // ---------------------------------------------------------------- net
+// Message types on the wire. Every message is: 4-byte length (little endian) + 1-byte type + payload.
+//   HELLO  version + SPEKE public value (handshake), then re-sent internally to the game thread
+//   SNAP   host -> guest: the whole board at the start of a turn (seq number + snapshot)
+//   ACK    guest -> host: snapshot <seq> applied, the turn can start
+//   SHOT   shooter -> watcher: the board at the moment of firing
+//   CLICK  shooter -> watcher: a mouse down/up during the flight (flippers, Zen ball...) with its step
+//   TICK   shooter -> watcher: how many logic steps the shooter has run (the watcher never overtakes)
+//   DONE   shooter -> watcher: the shot is over
+//   AIM    player on turn -> other: current cannon angle (live aiming)
+//   READY  guest -> host: "I am in the Duel without this turn's snapshot, send it again"
+//   AUTH   handshake proof (HMAC) that the sender knows the code
+//   SHOTOK watcher -> shooter: whole shot received and replayed
+//   STATE  after a reconnection: "do I still have the shot you are replaying?"
 enum { M_HELLO = 1, M_SNAP, M_ACK, M_SHOT, M_CLICK, M_TICK, M_DONE, M_AIM, M_READY, M_AUTH, M_SHOTOK, M_STATE };
-#define VERSION 4
+#define VERSION 4          // bump when the protocol changes: different versions refuse to connect
 #define NIGHTS_BIT 0x100   // Deluxe and Nights snapshots are different: never pair them
 #define EXTREME_BIT 0x200  // nor with Extreme
 #define MAXMSG (1u << 20)                  // biggest message accepted (snapshots are ~8 KB)
 #define MAXQUEUE (4u << 20)                // unsent bytes before the link is declared dead
-#define PORT_DEFAULT 27615
+#define PORT_DEFAULT 27615 // TCP port the host listens on (only on 127.0.0.1 when the tunnel is used)
 
 static int is_host, enabled, me;          // me = my player index: host 0, guest 1
+// guest: where to connect (IP or tunnel hostname); host/guest: TCP port
 static char peer_addr[128] = "127.0.0.1";
 static int port = PORT_DEFAULT;
+// 32-byte key derived from the 4-digit code (slow PBKDF2, see ntfy.h); seeds the SPEKE generator
 static unsigned char auth_key[32];        // from the code, see ntfy.h
 
 // One live session at a time. Every session gets a new id; messages of an older
@@ -193,12 +281,16 @@ static volatile int lost;                 // the friend was here and the link dr
 static volatile LONG sessions;            // session threads alive (host), capped
 static int auth_fail, host_locked;
 
+// A received or queued message. sid = id of the connection it belongs to (see above), type/len/data as on
+// the wire. The in-queue (qhead/qtail, filled by the reader, emptied by the game thread) and the
+// out-queue (ohead/otail, filled by the game thread, emptied by sender_thread) are linked lists of these.
 typedef struct Msg { struct Msg *next; u32 sid; u8 type; u32 len; u8 data[]; } Msg;
 static CRITICAL_SECTION qlock;            // in queue
 static Msg *qhead, *qtail;
 static Msg *ohead, *otail; static u32 obytes;   // out queue, under slock
 static HANDLE oev;
 
+// send()/recv() may move fewer bytes than asked: loop until all are through (0 = connection broken).
 static int send_all(SOCKET s, const void *b, int n) {
     const char *p = b; while (n > 0) { int k = send(s, p, n, 0); if (k <= 0) return 0; p += k; n -= k; } return 1;
 }
@@ -207,7 +299,10 @@ static int recv_all(SOCKET s, void *b, int n) {
 }
 static void free_list(Msg *m) { while (m) { Msg *n = m->next; free(m); m = n; } }
 
-// Never blocks the game: queue it for the session's sender thread.
+// Sends a message to the friend. Called from the game thread, so it must never block: the message is
+// only appended to the out-queue and the sender thread is woken up. If the friend stops reading and
+// more than MAXQUEUE bytes pile up, the connection is considered dead and shut down (the reconnection
+// logic takes over). Messages sent while not connected are dropped.
 static void net_send(u8 type, const void *data, u32 len) {
     EnterCriticalSection(&slock);
     if (connected) {
@@ -222,6 +317,8 @@ static void net_send(u8 type, const void *data, u32 len) {
     LeaveCriticalSection(&slock);
 }
 
+// One sender thread per connection: waits for the event (or 250 ms), takes the whole out-queue at once
+// and writes it to the socket. It exits as soon as its connection is no longer the current one.
 typedef struct { SOCKET s; u32 sid; } Sender;
 static DWORD WINAPI sender_thread(LPVOID p) {
     Sender me_ = *(Sender *)p; free(p);
@@ -240,12 +337,15 @@ static DWORD WINAPI sender_thread(LPVOID p) {
 
 static void set_title(const char *status);
 
+// Appends a received message to the in-queue that the game thread drains in process_messages().
 static void enqueue(Msg *m) {
     EnterCriticalSection(&qlock);
     if (qtail) qtail->next = m; else qhead = m; qtail = m;
     LeaveCriticalSection(&qlock);
 }
-static limb speke_g[BN];                  // generator from the code, see ntfy.h
+// SPEKE generator g = H(code)^2 mod p: derived from the code, so only someone who knows the code computes
+// the same g. H is 256 bytes of HMAC output from auth_key; squaring puts g in the right subgroup.
+static limb speke_g[BN];
 static void speke_init(void) {
     unsigned char h[256], blk[32], ctr[8] = "speke-0";
     for (int i = 0; i < 8; i++) { ctr[6] = '0' + i; hmac256(auth_key, 32, ctr, 7, blk); memcpy(h + 32 * i, blk, 32); }
@@ -253,6 +353,8 @@ static void speke_init(void) {
     limb hl[BN]; unsigned char two = 2;
     bn_from_bytes(hl, h); bn_pow(speke_g, hl, &two, 1);
 }
+// One connection, from handshake to disconnection; runs on its own thread (host) or on net_thread (guest).
+//
 // Handshake (15 s max, scanners hit public tunnel addresses too), SPEKE:
 //   both: HELLO(version, X = g^x), g = H(code)^2 mod p
 //   both: K = Y^x, key = HMAC(K, X_guest | X_host)
@@ -265,6 +367,9 @@ static void session(SOCKET s) {
     BOOL one = TRUE; setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (char *)&one, sizeof one);
     DWORD to = 15000; setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (char *)&to, sizeof to);
     setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (char *)&to, sizeof to);
+    // HELLO = header (len, type) + 4-byte version + our public value X = g^x (256 bytes, 2048 bits).
+    // x is 320 random bits from the system's secure RNG. The other side must send the same header and
+    // the same version (the high bits say which game: Deluxe / Nights / Extreme never mix).
     enum { HL = 5 + 4 + 256 };
     u8 hello[HL] = { (u8)(HL - 5), (HL - 5) >> 8, 0, 0, M_HELLO }, rh[HL], x[40];
     u32 v = VERSION | (game->board_vtbl ? NIGHTS_BIT : 0) | (game == &layouts[GAME_EXTREME] ? EXTREME_BIT : 0), rv = 0; memcpy(hello + 5, &v, 4);
@@ -279,8 +384,13 @@ static void session(SOCKET s) {
     }
     if (!recv_all(s, rh + 9, 256)) { closesocket(s); return; }
     bn_from_bytes(Y, rh + 9);
+    // reject degenerate values (0, 1, p-1...) that would force a known key
     int ok = bn_valid(Y);
     u8 kb[256], tr[512], key[32], out[37] = { 32, 0, 0, 0, M_AUTH }, in[37], want[32];
+    // K = Y^x is the same number on both sides only if both used the same g, i.e. the same code.
+    // key = HMAC(K, guest's X | host's X): binds the key to this exact exchange. Then each side proves it
+    // has the key with HMAC(key, 'G') / HMAC(key, 'H'); the guest proves first, so a fake host learns
+    // nothing it could use to test codes.
     if (ok) {
         bn_pow(K, Y, x, sizeof x); bn_to_bytes(kb, K);
         memcpy(tr, is_host ? rh + 9 : hello + 9, 256); memcpy(tr + 256, is_host ? hello + 9 : rh + 9, 256);
@@ -290,6 +400,7 @@ static void session(SOCKET s) {
         if (is_host) ok = recv_all(s, in, 37) && !memcmp(in, out, 5) && !memcmp(in + 5, want, 32) && send_all(s, out, 37);
         else         ok = send_all(s, out, 37) && recv_all(s, in, 37) && !memcmp(in, out, 5) && !memcmp(in + 5, want, 32);
     }
+    // the secret exponent and the shared secret are not needed any more: wipe them from memory
     SecureZeroMemory(x, sizeof x); SecureZeroMemory(kb, sizeof kb);
     if (!ok) {
         if (is_host && ++auth_fail >= 20) { host_locked = 1; set_title("ERROR: too many wrong-code attempts, restart the game"); }
@@ -297,6 +408,7 @@ static void session(SOCKET s) {
         logf_("handshake failed (%s)", is_host ? "guest code wrong" : "host not authenticated");
         closesocket(s); return;
     }
+    // authenticated: no more read timeout (turns can take minutes without traffic)
     to = 0; setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (char *)&to, sizeof to);
 
     // take over: new session id, empty queues, old socket closed
@@ -312,6 +424,8 @@ static void session(SOCKET s) {
     CloseHandle(CreateThread(0, 0, sender_thread, sp, 0, 0));
     set_title(is_host ? "friend connected" : "connected to host");
 
+    // Reader loop: every complete message goes to the in-queue, tagged with this session's id. Oversized
+    // lengths mean garbage or an attack: drop the connection rather than allocate them.
     for (;;) {
         u8 h[5]; u32 len;
         if (!recv_all(s, h, 5)) break;
@@ -321,6 +435,8 @@ static void session(SOCKET s) {
         if (len && !recv_all(s, m->data, len)) { free(m); break; }
         enqueue(m);
     }
+    // Connection over. If it was still the current one, the Duel pauses (lost = 1) until a new session
+    // takes over; if a newer connection already replaced it, there is nothing to do.
     EnterCriticalSection(&slock);
     int current = sid == my;
     if (current) { lost = 1; connected = 0; sock = INVALID_SOCKET; free_list(ohead); ohead = otail = 0; obytes = 0; SetEvent(oev); }
@@ -329,6 +445,7 @@ static void session(SOCKET s) {
     if (current) { set_title("CONNECTION LOST - game paused, reconnecting..."); }
 }
 
+// Opens the port on the router via UPnP (only used without the tunnel). Implemented in upnp.cpp.
 int upnp_map(int port, char *ext_ip, int ext_len);   // upnp.cpp
 
 // ---------------------------------------------------------------- Cloudflare tunnel
@@ -341,7 +458,9 @@ static HANDLE cf_job;
 static char tunnel_host[128], code[8], hostid[40];
 
 static int local_port;   // guest: where cloudflared access listens
-static int free_port(int from) {   // first local port nobody listens on
+// First local port in [from, from+80), even offsets only, that nobody is listening on (so two copies of
+// the game on one PC, or another program, don't collide).
+static int free_port(int from) {
     for (int p = from; p < from + 80; p += 2) {
         SOCKET t = socket(AF_INET, SOCK_STREAM, 0);
         struct sockaddr_in a = {0}; a.sin_family = AF_INET; a.sin_port = htons(p); a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
@@ -352,6 +471,9 @@ static int free_port(int from) {   // first local port nobody listens on
     return from;
 }
 
+// Starts "cloudflared.exe <args>" hidden, with its output in cloudflared.log (we read the tunnel address
+// from there). All copies are put in one Windows "job object" created with KILL_ON_JOB_CLOSE: when the
+// game exits, for whatever reason, Windows closes the job and kills cloudflared too.
 static HANDLE cf_spawn(const char *args) {
     if (!cf_job) {
         cf_job = CreateJobObjectA(0, 0);
@@ -377,7 +499,8 @@ static HANDLE cf_spawn(const char *args) {
     return pi.hProcess;
 }
 
-// first "xxx.trycloudflare.com" hostname in txt, without https:// or path
+// Finds the last "xxx.trycloudflare.com" hostname in txt (a log, the clipboard...) and copies just the
+// hostname, without https:// or a path. Returns 0 if there is none.
 static int find_tunnel(const char *txt, char *out, int n) {
     const char *e = 0, *q = txt, *b;
     while ((q = strstr(q, ".trycloudflare.com"))) e = q++;
@@ -388,6 +511,7 @@ static int find_tunnel(const char *txt, char *out, int n) {
     return e > b;
 }
 
+// Clipboard helpers: the old way to pass the tunnel address by hand when no code is used.
 static void clipboard_get(char *out, int n) {
     out[0] = 0;
     if (!OpenClipboard(0)) return;
@@ -407,6 +531,9 @@ static void clipboard_set(const char *s) {
     CloseClipboard();
 }
 
+// Host status shown while nobody is connected, most important first: a tunnel error, waiting for the
+// tunnel's DNS name to appear, failure to publish the code, the code itself (READY once published),
+// the bare tunnel address (no code), or the port (no tunnel).
 static int publish_err, published, waiting_dns;
 static const char *cf_err;
 static void host_waiting(void) {
@@ -421,8 +548,12 @@ static void host_waiting(void) {
     set_title(msg);
 }
 
-// Keeps the tunnel up for the whole game: if cloudflared does not start, gives no
+// Host only. Keeps the tunnel up for the whole game: if cloudflared does not start, gives no
 // address within 90 s or dies later, it is restarted and the new address republished.
+// Steps: start "cloudflared tunnel" -> read the random xxx.trycloudflare.com name from its log ->
+// wait until that name resolves in DNS (a fresh quick tunnel can take minutes; publishing it earlier
+// made friends fail to connect) -> publish "T <hostid> <name>" on ntfy.sh under the code -> republish
+// every hour so the message never expires while the game is open.
 static DWORD WINAPI host_tunnel_thread(LPVOID unused) {
     char buf[8192], args[100];
     snprintf(args, sizeof args, "tunnel --no-autoupdate --url tcp://localhost:%d", port);
@@ -499,6 +630,7 @@ static DWORD WINAPI host_tunnel_thread(LPVOID unused) {
     }
 }
 
+// Host: one thread per incoming connection (handshake + reader), counted in `sessions`.
 static DWORD WINAPI host_session(LPVOID s) {
     session((SOCKET)s);
     if (!connected && !lost) host_waiting();
@@ -506,6 +638,11 @@ static DWORD WINAPI host_session(LPVOID s) {
     return 0;
 }
 
+// The networking thread, started by DllMain when online play is on.
+// Host: listen, start the tunnel (or try UPnP), then accept connections forever, each on its own thread.
+// Guest: find the host (code -> ntfy.sh -> tunnel name, or address from the ini / clipboard), start
+// "cloudflared access" which exposes the host's tunnel as a local port, connect, run the session,
+// and when it ends try again every 2 seconds (that is the automatic reconnection).
 static DWORD WINAPI net_thread(LPVOID unused) {
     WSADATA w; WSAStartup(MAKEWORD(2, 2), &w);
     pbkdf2(code, "peggle-online auth v4", auth_key, 32);   // slow on purpose: not in DllMain
@@ -538,6 +675,8 @@ static DWORD WINAPI net_thread(LPVOID unused) {
                 snprintf(msg, sizeof msg, "waiting for your friend on port %d (UPnP unavailable: open the TCP port on your router)", port);
             set_title(msg);
         }
+        // A failed handshake costs the attacker one connection; host_locked (20 failures) stops
+        // accepting altogether, and at most 4 sessions may exist at once.
         for (;;) {
             SOCKET s = accept(ls, 0, 0);
             if (s == INVALID_SOCKET) { Sleep(100); continue; }
@@ -546,6 +685,7 @@ static DWORD WINAPI net_thread(LPVOID unused) {
             CloseHandle(CreateThread(0, 0, host_session, (LPVOID)s, 0, 0));
         }
     }
+    // ---- guest from here on
     HANDLE access = 0; char want[128], clip[512];
     set_title("connecting to the host...");
     for (;;) {
@@ -580,6 +720,7 @@ static DWORD WINAPI net_thread(LPVOID unused) {
             }
             target = "127.0.0.1"; tport = local_port;
         }
+        // plain TCP connect (to the local cloudflared port, or straight to the host without tunnel)
         struct hostent *he = gethostbyname(target);
         if (he) {
             SOCKET s = socket(AF_INET, SOCK_STREAM, 0);
@@ -598,6 +739,9 @@ static DWORD WINAPI net_thread(LPVOID unused) {
 // At every PreShot the host sends a snapshot (SNAP); nobody may shoot until the
 // guest has applied it and ACKed, so every turn starts from identical state.
 
+// A click during a shot. step = logic step at which it happened (counted from the shot's start), so
+// the watcher applies it at exactly the same point of the simulation. x, y, btn and the two flags are the
+// arguments the game's mouse handler received.
 typedef struct { u32 step; int x, y, btn; u8 kind, b1, b2, pad; } Click;   // kind 0 down, 1 up
 
 static int shooting;               // I fired, my shot is in progress
@@ -617,13 +761,16 @@ static void push_click(Click **a, int *n, int *cap, Click c) {
 static Msg *msg_copy(u8 type, const u8 *d, u32 len) {
     Msg *m = malloc(sizeof(Msg) + len); m->next = 0; m->sid = 0; m->type = type; m->len = len; memcpy(m->data, d, len); return m;
 }
+// injecting: we are feeding a replayed click to the game ourselves, so our own mouse hooks let it through.
+// prev_state: LogicMgr state at the previous frame (to notice when a new turn starts).
 static int injecting;
 static int prev_state = -1;
-static u32 snap_seq, ack_seq;      // host
+static u32 snap_seq, ack_seq;      // host: number of the last snapshot sent / acknowledged by the guest
 static int synced;                 // guest: host SNAP applied for this PreShot
-static Msg *pending_snap;          // guest
-static float last_aim = 1e9f; static int aim_tick;
+static Msg *pending_snap;          // guest: host snapshot received, applied at the next idle PreShot
+static float last_aim = 1e9f; static int aim_tick;   // last cannon angle sent; frames since
 
+// "Online Duel right now": mod enabled, friend connected and this board is a Duel.
 static int online(char *l) { return enabled && connected && duel(l); }
 
 // Peggle Nights: the board copy does not hold the random numbers, so the Sexy::Rand Mersenne Twister
@@ -632,6 +779,12 @@ static int online(char *l) { return enabled && connected && duel(l); }
 #define MT_LEN  2500u
 static u32 mt_len(void) { return game->board_vtbl ? MT_LEN : 0; }
 
+// Calling the game's snapshot functions. Deluxe/Extreme: normal __thiscall methods. Nights is compiled
+// with link-time optimisation, which gives internal functions private conventions: GetSyncPoint takes
+// the board on the stack (stdcall); SetSyncPoint wants the writer in ECX, the board in EDX and one byte on
+// the stack (0 = don't restore the replay's shot records); SetGunAngle wants the LogicMgr in ESI. C cannot
+// express that, hence the few lines of inline assembly. The clobber lists tell the compiler which
+// registers the game function may change, so it saves whatever it still needs.
 static DataWriter *get_sync(void) {
     if (game->board_vtbl) return ((DataWriter *(__stdcall *)(void *))game->get_syncpoint)(board());
     return ((GetSyncPoint_t)game->get_syncpoint)(board());
@@ -648,6 +801,10 @@ static void set_gun_angle(char *l, float a) {
     __asm__ volatile("pushl %2\n\tcall *%1" : "+S"(l) : "m"(fn), "g"(bits) : "eax", "ecx", "edx", "ebx", "edi", "memory", "cc");
 }
 
+// Takes a snapshot of the board and sends it (type SNAP or SHOT) with sequence number seq.
+// A copy is kept as a restore point: turn_snap (start of the turn) or shot_start (start of my shot),
+// used after a reconnection. The DataWriter the game allocated is freed with its own destructor
+// (first vtable entry, "1" = also free the memory), so the game's heap stays consistent.
 static void send_snapshot(u8 type, u32 seq) {
     DataWriter *w = get_sync();
     if (!w) return;
@@ -662,6 +819,9 @@ static void send_snapshot(u8 type, u32 seq) {
     logf_("sent %s seq=%u (%u byte)", type == M_SNAP ? "SNAP" : "SHOT", seq, len - 4);
 }
 
+// Restores the board from a received SNAP/SHOT. Too-short messages are rejected; for Nights the last
+// MT_LEN bytes are the random-number generator state, restored only if the board was accepted.
+// Returns the game's own "ok".
 static int apply_snapshot(Msg *m) {
     DataWriter w = {0};
     u32 mt = mt_len(); if (m->len < 4 + mt + 16) return 0;
@@ -672,7 +832,11 @@ static int apply_snapshot(Msg *m) {
     return ok;
 }
 
-// may the local player touch the board right now?
+// May the local player touch the board right now? (Used to block mouse input.)
+//   - online Duel but friend not connected (yet / any more): nobody plays
+//   - not an online Duel: always yes
+//   - opponent's turn, or replaying the opponent's shot: no
+//   - start of my turn: only once both PCs have the same board (host: guest ACKed; guest: SNAP applied)
 static int local_may_act(char *l) {
     if (enabled && !connected && duel(l)) return 0;   // online Duel without the friend (yet, or dropped): wait
     if (!online(l)) return 1;
@@ -681,6 +845,8 @@ static int local_may_act(char *l) {
     return 1;
 }
 
+// Game thread: handles every message received since the last frame. Messages of an older connection
+// (different sid) are thrown away. SNAP messages are kept (keep = 1) until they can be applied.
 static void process_messages(char *l) {
     for (;;) {
         EnterCriticalSection(&qlock);
@@ -729,12 +895,14 @@ static void process_messages(char *l) {
             if (m->len >= 4) memcpy(&ack_seq, m->data, 4);
             if (ack_seq == snap_seq) shot_open = 0;
             break;
+        // The opponent fired: load the board as it was at that instant and start following the shot.
         case M_SHOT:
             if (m->len >= 64 && duel(l) && apply_snapshot(m)) {
                 following = 1; shooting = 0; step = remote_step = 0; remote_done = 0; nclick = clickpos = 0;
                 if (pending_snap) { free(pending_snap); pending_snap = 0; }
             }
             break;
+        // Clicks are range-checked before use: the friend cannot make us call the game with garbage.
         case M_CLICK:
             if (m->len == sizeof(Click)) {
                 Click c; memcpy(&c, m->data, sizeof c);
@@ -755,6 +923,15 @@ static void process_messages(char *l) {
 }
 
 // ---------------------------------------------------------------- hook bodies
+// Runs instead of Board::Update, once per frame, on the game thread. Order matters:
+//   1. handle received messages;
+//   2. friend dropped mid-Duel: skip the game's update entirely, so everything freezes (even the ball);
+//   3. not an online Duel: just run the game;
+//   4. guest: apply the host's turn snapshot when idle at the start of a turn, and ACK it;
+//   5. watcher: don't run if that would go past the shooter (one update can run ~10 logic steps);
+//   6. run the game's update;
+//   7. afterwards: report shot progress (TICK/DONE), close a finished replay (SHOTOK), host sends the
+//      snapshot of a new turn, and the player on turn sends the cannon angle every 3 frames if it moved.
 static void __fastcall h_board_update(char *self, void *edx) {
     char *l = *(char **)(self + game->board_logic);
     if (!duel(l)) lost = 0;                     // left the Duel: nothing to wait for
@@ -793,7 +970,8 @@ static void __fastcall h_board_update(char *self, void *edx) {
 }
 
 // Peggle Nights: LogicMgr's mouse methods use hidden registers, so the Board's own mouse methods
-// (normal thiscall, they forward to LogicMgr) carry the clicks instead.
+// (normal thiscall, they forward to LogicMgr) carry the clicks instead. ob_* are the originals taken
+// from the Board's vtable (the table of virtual methods) when we replaced them.
 typedef void (__thiscall *BMouse_t)(void *, int, int, int);
 typedef void (__thiscall *BMouse2_t)(void *, int, int);
 typedef void (__thiscall *BWheel_t)(void *, int);
@@ -801,13 +979,16 @@ static BMouse_t ob_mousedown, ob_mouseup;
 static BMouse2_t ob_mousemove, ob_mousedrag;
 static BWheel_t ob_mousewheel;
 
+// Feeds one replayed click to the game, through the same handler a real click would use.
 static void inject(char *self, Click *c) {
     if (game->board_vtbl) (c->kind == 0 ? ob_mousedown : ob_mouseup)(board(), c->x, c->y, c->btn);
     else if (c->kind == 0) o_mousedown(self, c->x, c->y, c->btn, c->b1, c->b2);
     else o_mouseup(self, c->x, c->y, c->btn, c->b1);
 }
 
-static void logic_pre(char *self) {   // before every logic step
+// Before every logic step. Watcher: feed the shooter's clicks that belong to this step, then count it.
+// Shooter: just count (the step number goes with each click and in TICK messages).
+static void logic_pre(char *self) {
     if (following) {
         injecting = 1;
         while (clickpos < nclick && clicks[clickpos].step <= step) inject(self, &clicks[clickpos++]);
@@ -817,7 +998,9 @@ static void logic_pre(char *self) {   // before every logic step
 }
 static void __fastcall h_logic_update(char *self, void *edx) { logic_pre(self); o_logic_update(self); }
 
-static void beginshot_post(char *self) {   // right after BeginShot
+// Right after the game fired a ball. If it was my shot in an online Duel: remember that I am shooting,
+// reset the counters and send the board as it is now (SHOT); the clicks will follow.
+static void beginshot_post(char *self) {
     if (online(self) && cur(self) == me && !following) {
         shooting = 1; step = 0; nmine = 0; shot_open = 1;
         send_snapshot(M_SHOT, 0);
@@ -828,6 +1011,7 @@ static void __fastcall h_beginshot(char *self, void *edx, char replay_point) {
     beginshot_post(self);
 }
 
+// Shooter: record a click of the shot in progress and send it to the watcher (only while the shot is open).
 static void send_click(char *l, u8 kind, int x, int y, int btn, char b1, char b2) {
     if (!shooting || !shot_state(st(l))) return;
     Click c = { step, x, y, btn, kind, (u8)b1, (u8)b2, 0 };
@@ -835,6 +1019,8 @@ static void send_click(char *l, u8 kind, int x, int y, int btn, char b1, char b2
     net_send(M_CLICK, &c, sizeof c);
 }
 
+// Deluxe / Extreme mouse hooks on LogicMgr. A blocked event returns 1 ("handled") without reaching the
+// game. Mouse down/up of my own shot are also sent to the friend. Injected clicks pass straight through.
 static char __fastcall h_mousedown(char *self, void *edx, int x, int y, int btn, char b1, char b2) {
     if (!injecting) {
         if (!local_may_act(self)) return 1;
@@ -861,6 +1047,10 @@ static char __fastcall h_mousewheel(char *self, void *edx, int d) {
 
 // ---- Peggle Nights hooks. LogicMgr::Update has the LogicMgr in EAX and BeginShot in EBX (no stack arguments);
 // the thunks keep every register the callee expects and call our C code around the original.
+//   n_logic_thunk: save EAX/ECX/EDX, call n_logic_pre(LogicMgr), restore them, jump into the original.
+//   n_bs_thunk:    call the original BeginShot (EBX still = LogicMgr), then n_bs_post(LogicMgr).
+// The symbols have a leading underscore because that is how C names look to the 32-bit Windows linker.
+// n_*_tramp are filled by hook() in DllMain and must not be static, so the assembly can see them.
 void *n_logic_tramp, *n_bs_tramp;
 void __cdecl n_logic_pre(char *l) { logic_pre(l); }
 void __cdecl n_bs_post(char *l) { beginshot_post(l); }
@@ -873,6 +1063,7 @@ __asm__(
     ".globl _n_bs_thunk\n_n_bs_thunk:\n"
     "\tpushl %ebx\n\tcall *_n_bs_tramp\n\tpopl %ebx\n\tpushl %ebx\n\tcall _n_bs_post\n\taddl $4, %esp\n\tret\n");
 
+// Nights Board mouse hooks: same rules as the Deluxe ones above, one level up (Board instead of LogicMgr).
 static char *logic_of(void *b) { return *(char **)((char *)b + game->board_logic); }
 static void __fastcall nb_mousedown(void *b, void *edx, int x, int y, int btn) {
     char *l = logic_of(b);
@@ -890,7 +1081,10 @@ static void __fastcall nb_mousemove(void *b, void *edx, int x, int y) { if (loca
 static void __fastcall nb_mousedrag(void *b, void *edx, int x, int y) { if (local_may_act(logic_of(b))) ob_mousedrag(b, x, y); }
 static void __fastcall nb_mousewheel(void *b, void *edx, int d) { if (local_may_act(logic_of(b))) ob_mousewheel(b, d); }
 
-static void *vt_swap(u32 vtbl, int slot, void *fn) {   // replace a virtual method; returns the original
+// Replaces entry `slot` of a vtable (a table of function pointers, one per virtual method; every
+// object of that class uses it) with fn and returns the original. The table is in read-only memory,
+// hence the protection change. Simpler and safer than a detour: no code is moved.
+static void *vt_swap(u32 vtbl, int slot, void *fn) {
     void **p = (void **)(vtbl + 4 * slot); DWORD old;
     VirtualProtect(p, 4, PAGE_READWRITE, &old);
     void *o = *p; *p = fn;
@@ -899,6 +1093,8 @@ static void *vt_swap(u32 vtbl, int slot, void *fn) {   // replace a virtual meth
 }
 
 // ---------------------------------------------------------------- status in the window title
+// The game window's title is our status line ("Peggle Online (host) - code for your friend: 4821 - READY").
+// status holds the last text; find_win finds this process's visible window.
 static char status[200];
 static BOOL CALLBACK find_win(HWND h, LPARAM p) {
     DWORD pid; GetWindowThreadProcessId(h, &pid);
@@ -944,6 +1140,9 @@ static DWORD WINAPI title_thread(LPVOID unused) {   // the game sets its own tit
 }
 
 // ---------------------------------------------------------------- config / init
+// Reads peggle-online.ini (written by the launcher). [online] mode = host / join / off, address, code,
+// hostid (keeps the host's code across restarts), tunnel = 0 to disable cloudflared, port.
+// Environment variables PEGGLE_ONLINE_* override them (handy for testing two copies on one PC).
 static void config(void) {
     char mode[16], buf[128];
     const char *ini = ".\\peggle-online.ini";
@@ -977,6 +1176,8 @@ static WNDPROC o_wndproc;
 static volatile HWND gwin;
 static void *volatile primary;
 
+// The game calls Windows functions through its import table (IAT): one pointer per imported function.
+// iat_slot finds the pointer for dll!fn, swap_ptr replaces it: from then on the game calls our version.
 static void **iat_slot(const char *dll, const char *fn) {   // the game exe's import slot for dll!fn
     BYTE *b = (BYTE *)GetModuleHandleA(0);
     IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(b + ((IMAGE_DOS_HEADER *)b)->e_lfanew);
@@ -1000,7 +1201,8 @@ static void *swap_ptr(void **slot, void *fn) {
     return o;
 }
 
-// letterboxed 4:3 area inside the client area; 0 when the window isn't scaled
+// Letterboxed 4:3 area inside the window's client area; returns 0 when the window is not scaled
+// (still 800x600, minimised, or fullscreen without a caption).
 static int fit_rect(RECT *fit) {
     HWND h = gwin; RECT c;
     if (!h || IsIconic(h) || !(GetWindowLongA(h, GWL_STYLE) & WS_CAPTION) || !GetClientRect(h, &c)) return 0;
@@ -1011,6 +1213,7 @@ static int fit_rect(RECT *fit) {
     fit->left = (w - fw) / 2; fit->top = (ht - fh) / 2; fit->right = fit->left + fw; fit->bottom = fit->top + fh;
     return 1;
 }
+// Converts window coordinates to the game's 800x600 coordinates (clamped to the picture).
 static void to_game(int *x, int *y, const RECT *f) {
     int fw = f->right - f->left, fh = f->bottom - f->top;
     *x = (*x - f->left) * GAME_W / fw; *y = (*y - f->top) * GAME_H / fh;
@@ -1018,6 +1221,7 @@ static void to_game(int *x, int *y, const RECT *f) {
     if (*y < 0) *y = 0; if (*y >= GAME_H) *y = GAME_H - 1;
 }
 
+// Is this DirectDraw surface the screen ("primary")? Asked through the surface's GetCaps; remembered.
 static int is_primary(void *surf) {
     if (surf == primary) return 1;
     DWORD caps[4] = { 0 };
@@ -1028,6 +1232,9 @@ static int is_primary(void *surf) {
     }
     return 0;
 }
+// Replacement for the copy of a frame to the screen: when the window is bigger than 800x600, paint the
+// black bars around the 4:3 area and stretch the whole 800x600 frame into it. Everything else (other
+// surfaces, unscaled window) goes to the original Blt unchanged.
 static HRESULT blt_scaled(Blt_t o_blt, void *self, RECT *dst, void *src, RECT *sr, DWORD flags, void *fx) {
     RECT f;
     if (!src || !fit_rect(&f) || !is_primary(self)) return o_blt(self, dst, src, sr, flags, fx);
@@ -1081,11 +1288,14 @@ static int hook_surface_blt(void) {
     logf_("DirectDraw Blt hooked (v1 %s, v7 %s)", o_blt_v[0] ? "yes" : "no", o_blt_v[1] ? "yes" : "no");
     return ok;
 }
+// The game also asks Windows where the mouse is (ScreenToClient): translate that answer too.
 static BOOL WINAPI h_screen_to_client(HWND h, POINT *pt) {
     BOOL r = o_screen_to_client(h, pt); RECT f;
     if (r && pt && h == gwin && fit_rect(&f)) { int x = pt->x, y = pt->y; to_game(&x, &y, &f); pt->x = x; pt->y = y; }
     return r;
 }
+// Our window procedure, in front of the game's: rescales mouse messages to 800x600 and sets a minimum
+// window size (half the game's size). Everything is then passed to the game's own procedure.
 static LRESULT CALLBACK h_wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     RECT f;
     if (m >= WM_MOUSEMOVE && m <= WM_MBUTTONDBLCLK && fit_rect(&f)) {
@@ -1100,7 +1310,10 @@ static LRESULT CALLBACK h_wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     }
     return IsWindowUnicode(h) ? CallWindowProcW(o_wndproc, h, m, wp, lp) : CallWindowProcA(o_wndproc, h, m, wp, lp);
 }
-static DWORD WINAPI window_thread(LPVOID unused) {   // makes the game window resizable once it's there
+// Waits for the game window, puts our window procedure in front of the game's, adds a resizable border
+// and a maximise button, and enlarges the window to the biggest 4:3 size that fits the screen.
+// Loops forever because the game recreates its window when switching windowed/fullscreen.
+static DWORD WINAPI window_thread(LPVOID unused) {
     if (!hook_surface_blt()) { logf_("resizable window: DirectDraw not hooked"); return 0; }
     for (;;) {
         Sleep(500);
@@ -1147,7 +1360,8 @@ static DWORD WINAPI window_thread(LPVOID unused) {   // makes the game window re
         logf_("resizable window active");
     }
 }
-// cnc-ddraw (the ddraw.dll in the game folder) does the upscaling: only give its window the starting size
+// cnc-ddraw (the ddraw.dll in the game folder) does the upscaling: only give its window the starting size.
+// cnc_ddraw() says whether the ddraw.dll in use is the one from the game folder (not Windows' own).
 static int cnc_ddraw(void) {
     char p[MAX_PATH] = "";
     HMODULE m = GetModuleHandleA("ddraw.dll");
@@ -1155,6 +1369,7 @@ static int cnc_ddraw(void) {
     for (char *c = p; *c; c++) *c = (char)tolower((unsigned char)*c);
     return !strstr(p, "\\system32\\") && !strstr(p, "\\syswow64\\");
 }
+// Resizes the window once to the size the launcher wrote in ddraw.ini, centred on the screen.
 static DWORD WINAPI cnc_size_thread(LPVOID unused) {
     char v[16]; int cw, ch;
     GetPrivateProfileStringA("ddraw", "width", "0", v, sizeof v, ".\\ddraw.ini"); cw = atoi(v);
@@ -1180,6 +1395,7 @@ static DWORD WINAPI cnc_size_thread(LPVOID unused) {
     }
     return 0;
 }
+// Resizable window: cnc-ddraw if present, otherwise our own Blt / mouse translation.
 static void scaling_init(void) {
     if (cnc_ddraw()) {
         logf_("upscaling with cnc-ddraw: internal scaling off");
@@ -1191,6 +1407,10 @@ static void scaling_init(void) {
     CloseHandle(CreateThread(0, 0, window_thread, 0, 0, 0));
 }
 
+// Entry point: Windows calls it when the game loads bass.dll (reason = DLL_PROCESS_ATTACH).
+// Order: identify the build -> read the ini -> unlock patches -> crash fix -> window scaling ->
+// (online only) hooks + network threads. Only fast things happen here: Windows holds a global lock while
+// DllMain runs, so the slow key derivation and all networking are left to net_thread.
 BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID r) {
     if (reason != DLL_PROCESS_ATTACH) return TRUE;
     char exe[MAX_PATH], hex[65] = "";
@@ -1229,6 +1449,9 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID r) {
     InitializeCriticalSection(&qlock);
     InitializeCriticalSection(&slock);
     oev = CreateEventA(0, FALSE, FALSE, 0);
+    // Nights: Board::Update and the Board's mouse methods are virtual -> replace them in the vtable
+    // (slots: 22 Update, 52 MouseMove, 54 MouseDown, 56 MouseUp, 58 MouseDrag, 59 MouseWheel);
+    // LogicMgr::Update and BeginShot get detours whose targets are the assembly thunks above.
     if (game->board_vtbl) {   // Peggle Nights
         o_board_update  = vt_swap(game->board_vtbl, 22, h_board_update);
         n_logic_tramp   = hook(game->logic_update, n_logic_thunk, 6);
@@ -1242,6 +1465,7 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID r) {
         CloseHandle(CreateThread(0, 0, title_thread, 0, 0, 0));
         return TRUE;
     }
+    // Deluxe / Extreme: detours on the game functions; the numbers are the prologue lengths (see hook()).
     o_board_update = hook(game->board_update, h_board_update, 8);
     o_logic_update = hook(game->logic_update, h_logic_update, 6);
     o_beginshot    = hook(game->beginshot,    h_beginshot,    6);

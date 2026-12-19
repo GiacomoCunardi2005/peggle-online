@@ -1,5 +1,7 @@
 @echo off
 rem Peggle Online: double-click to install the mod for Peggle Nights (requires Peggle Nights on Steam)
+rem Runs install.ps1 of this release in PowerShell (ExecutionPolicy Bypass: only for this one script);
+rem PEGGLE_GAME tells it which game to install for.
 powershell -NoProfile -ExecutionPolicy Bypass -Command "$env:PEGGLE_GAME='nights'; irm https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.3/install.ps1 | iex"
 echo.
 pause

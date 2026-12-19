@@ -1,3 +1,8 @@
+// Which game is this? Shared by the mod (bass.dll) and the launcher.
+// A build is recognised only by the SHA-256 of its executable (the real game, PeggleGame.exe, as
+// extracted from Steam's wrapper by the installer). Every address in mod.c is valid for exactly one of
+// these builds; anything else (a patched or different edition) is GAME_UNKNOWN and the mod stays off,
+// because writing to wrong addresses would crash the game or worse.
 #ifndef PEGGLE_GAME_BUILD_H
 #define PEGGLE_GAME_BUILD_H
 
@@ -6,8 +11,10 @@
 #include <stdio.h>
 #include <string.h>
 
+// Also the index into mod.c's layouts[] table: keep the order in step with it.
 typedef enum { GAME_UNKNOWN, GAME_101, GAME_102, GAME_NIGHTS, GAME_EXTREME } GameBuild;
 
+// SHA-256 of a file as 64 lowercase hex characters, read in 64 KB pieces. Returns 0 if it can't be opened.
 static int sha256_file(const char *path, char hex[65]) {
     HANDLE f = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, 0, 0);
     if (f == INVALID_HANDLE_VALUE) return 0;
@@ -21,6 +28,7 @@ static int sha256_file(const char *path, char hex[65]) {
     for (int i = 0; i < 32; i++) sprintf(hex + 2 * i, "%02x", d[i]);
     return 1;
 }
+// Hash the executable and compare with the known builds (hex is filled in for the log either way).
 static GameBuild identify_game(const char *path, char hex[65]) {
     if (!sha256_file(path, hex)) return GAME_UNKNOWN;
     if (!strcmp(hex, "fb5236ffd85fae4c66378d0367d01fed4230b9d4db73d24dff754e9919177a13"))
