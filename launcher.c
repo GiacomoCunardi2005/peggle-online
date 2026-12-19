@@ -65,8 +65,8 @@ static DWORD WINAPI host_thread(LPVOID unused) {
 static void hosted(HWND w, int ok, int net) {
     if (!ok) {
         busy(0, "");
-        MessageBoxA(w, net ? "Non trovo un codice libero, riprova tra poco."
-                           : "Non riesco a raggiungere internet (ntfy.sh). Controlla la connessione e riprova.",
+        MessageBoxA(w, net ? "Could not find a free code, try again in a moment."
+                           : "Cannot reach the internet (ntfy.sh). Check your connection and try again.",
                     "Peggle Online", MB_ICONWARNING);
         return;
     }
@@ -74,11 +74,11 @@ static void hosted(HWND w, int ok, int net) {
     snprintf(when, sizeof when, "%lld", now_s());
     set("mode", "host"); set("code", code); set("hostid", hostid); set("address", ""); set("hosted", when);
     snprintf(msg, sizeof msg,
-             "Il tuo codice: %s%s\n\nDallo al tuo amico. Il gioco ora si avvia. La preparazione puo' richiedere alcuni minuti.\n"
-             "La partita e' raggiungibile quando il titolo dice \"PRONTO\".\n"
-             "L'amico puo' inserire il codice anche prima: aspetta da solo.\n\n"
-             "Poi entrambi: Duello -> Play a Friend -> Play Now.", code, reused ? " (lo stesso di prima)" : "");
-    MessageBoxA(w, msg, "Peggle Online - ospiti tu", MB_ICONINFORMATION);
+             "Your code: %s%s\n\nGive it to your friend. The game will start now. Setup can take a few minutes.\n"
+             "The game is reachable when the title says \"READY\".\n"
+             "Your friend can enter the code earlier: they will wait on their own.\n\n"
+             "Then both of you: Duel -> Play a Friend -> Play Now.", code, reused ? " (same as before)" : "");
+    MessageBoxA(w, msg, "Peggle Online - you are hosting", MB_ICONINFORMATION);
     strcpy(mode, "host");
     DestroyWindow(w);
 }
@@ -86,11 +86,11 @@ static void hosted(HWND w, int ok, int net) {
 static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     if (m == WM_COMMAND) {
         int id = LOWORD(wp);
-        if (id == ID_HOST) { busy(1, "Cerco un codice libero..."); CloseHandle(CreateThread(0, 0, host_thread, 0, 0, 0)); return 0; }
+        if (id == ID_HOST) { busy(1, "Looking for a free code..."); CloseHandle(CreateThread(0, 0, host_thread, 0, 0, 0)); return 0; }
         else if (id == ID_JOIN) {
             char code[16]; GetWindowTextA(edit, code, sizeof code);
             if (strlen(code) != 4 || strspn(code, "0123456789") != 4) {
-                MessageBoxA(w, "Scrivi le 4 cifre che ti ha dato il tuo amico.", "Peggle Online", MB_ICONWARNING);
+                MessageBoxA(w, "Enter the 4 digits your friend gave you.", "Peggle Online", MB_ICONWARNING);
                 return 0;
             }
             set("mode", "join"); set("code", code); set("address", "");
@@ -117,13 +117,13 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE prev, LPSTR args, int show) {
     char dir[MAX_PATH]; GetModuleFileNameA(0, dir, MAX_PATH);
     *strrchr(dir, '\\') = 0; SetCurrentDirectoryA(dir);
     if (GetFileAttributesA("PeggleGame.exe") == INVALID_FILE_ATTRIBUTES) {
-        MessageBoxA(0, "PeggleGame.exe non trovato: rilancia l'installazione di Peggle Online.", "Peggle Online", MB_ICONERROR);
+        MessageBoxA(0, "PeggleGame.exe not found: run the Peggle Online installer again.", "Peggle Online", MB_ICONERROR);
         return 1;
     }
     char hex[65] = "";
     if (identify_game("PeggleGame.exe", hex) == GAME_UNKNOWN) {
-        MessageBoxA(0, "Versione di Peggle non riconosciuta. Il gioco si avvia in modalita' solitaria.\n"
-                       "L'online supporta le build riconosciute di Peggle Deluxe 1.01 e 1.0.2.",
+        MessageBoxA(0, "Unrecognised Peggle version. The game will start in solo mode.\n"
+                       "Online play supports the recognised Peggle Deluxe 1.01 and 1.0.2 builds.",
                     "Peggle Online", MB_ICONWARNING);
         set("mode", "off");
         strcpy(mode, "off");
@@ -136,14 +136,14 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE prev, LPSTR args, int show) {
         int ww = r.right - r.left, wh = r.bottom - r.top;
         HWND w = win = CreateWindowA("PeggleOnline", "Peggle Online", WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
                                (GetSystemMetrics(SM_CXSCREEN) - ww) / 2, (GetSystemMetrics(SM_CYSCREEN) - wh) / 2, ww, wh, 0, 0, hi, 0);
-        status_txt = ctl(w, "STATIC", "Duello online con un amico", 0, 20, 14, 260, 18, 0);
-        buttons[0] = ctl(w, "BUTTON", "Ospita una partita (ti do un codice)", BS_PUSHBUTTON, 20, 40, 260, 32, ID_HOST);
-        ctl(w, "STATIC", "Codice dell'amico:", 0, 20, 92, 110, 18, 0);
+        status_txt = ctl(w, "STATIC", "Online Duel with a friend", 0, 20, 14, 260, 18, 0);
+        buttons[0] = ctl(w, "BUTTON", "Host a game (you get a code)", BS_PUSHBUTTON, 20, 40, 260, 32, ID_HOST);
+        ctl(w, "STATIC", "Friend's code:", 0, 20, 92, 110, 18, 0);
         edit = ctl(w, "EDIT", "", ES_NUMBER | ES_CENTER, 130, 88, 60, 24, ID_CODE);
         SendMessageA(edit, EM_LIMITTEXT, 4, 0);
-        buttons[1] = ctl(w, "BUTTON", "Unisciti", BS_PUSHBUTTON, 200, 86, 80, 28, ID_JOIN);
-        buttons[2] = ctl(w, "BUTTON", "Gioca da solo", BS_PUSHBUTTON, 20, 140, 260, 32, ID_SOLO);
-        ctl(w, "STATIC", "Poi in Peggle: Duello -> Play a Friend", 0, 20, 190, 260, 18, 0);
+        buttons[1] = ctl(w, "BUTTON", "Join", BS_PUSHBUTTON, 200, 86, 80, 28, ID_JOIN);
+        buttons[2] = ctl(w, "BUTTON", "Play solo", BS_PUSHBUTTON, 20, 140, 260, 32, ID_SOLO);
+        ctl(w, "STATIC", "Then in Peggle: Duel -> Play a Friend", 0, 20, 190, 260, 18, 0);
         SetForegroundWindow(w);
 
         MSG m;
@@ -155,7 +155,7 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE prev, LPSTR args, int show) {
     // Display settings, in Software\Steam\Peggle (both supported Steam builds); put back on exit.
     // - upscaling (cnc-ddraw + FSR, when its ddraw.dll is installed): the game runs "fullscreen" in
     //   software DirectDraw and cnc-ddraw shows it in a resizable 4:3 window, upscaled on the GPU;
-    // - otherwise online: windowed, so the status in the title bar ("PRONTO", ...) is visible.
+    // - otherwise online: windowed, so the status in the title bar ("READY", ...) is visible.
     int cnc = GetPrivateProfileIntA("online", "upscaling", 1, ".\\peggle-online.ini") &&
               GetFileAttributesA("ddraw.dll") != INVALID_FILE_ATTRIBUTES;
     HKEY gk = 0; DWORD old_mode = 0, old_3d = 0, sz = 4; int had_mode = 0, had_3d = 0;
@@ -186,14 +186,14 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE prev, LPSTR args, int show) {
         if (k < 1) k = 1;
         FILE *f = fopen("ddraw.ini", "w");
         if (f) {
-            fprintf(f, "; scritto da Peggle Online a ogni avvio\n[ddraw]\nwindowed=true\nfullscreen=false\nmaintas=true\n"
+            fprintf(f, "; written by Peggle Online at every start\n[ddraw]\nwindowed=true\nfullscreen=false\nmaintas=true\n"
                        "boxing=false\nwidth=%d\nheight=%d\nresizable=true\nborder=true\ncenter_window=1\n"
                        "shader=Shaders\\interpolation\\fsr.glsl\nrenderer=auto\nvsync=false\nmaxfps=-1\n"
                        "adjmouse=true\nsavesettings=0\n", (int)(800 * k), (int)(600 * k));
             fclose(f);
         }
         FILE *lg = fopen("peggle-online.log", "a");
-        if (lg) fprintf(lg, "finestrella: upscaling FSR (cnc-ddraw) %dx%d\n", (int)(800 * k), (int)(600 * k)), fclose(lg);
+        if (lg) fprintf(lg, "launcher: FSR upscaling (cnc-ddraw) %dx%d\n", (int)(800 * k), (int)(600 * k)), fclose(lg);
     }
     char cmd[MAX_PATH + 512]; snprintf(cmd, sizeof cmd, "\"%s\\PeggleGame.exe\" %s", dir, args);
     AllowSetForegroundWindow(ASFW_ANY);   // let the game window come to the front
@@ -212,10 +212,10 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE prev, LPSTR args, int show) {
     }
     STARTUPINFOA si = { sizeof si }; PROCESS_INFORMATION pi;
     FILE *log = fopen("peggle-online.log", "a");
-    if (log) fprintf(log, "finestrella: avvio %s (mode=%s)\n", cmd, mode), fclose(log);
+    if (log) fprintf(log, "launcher: starting %s (mode=%s)\n", cmd, mode), fclose(log);
     if (!CreateProcessA(0, cmd, 0, 0, FALSE, 0, 0, dir, &si, &pi)) {
-        if ((log = fopen("peggle-online.log", "a"))) fprintf(log, "finestrella: avvio fallito (%lu)\n", GetLastError()), fclose(log);
-        MessageBoxA(0, "Non riesco ad avviare PeggleGame.exe.", "Peggle Online", MB_ICONERROR);
+        if ((log = fopen("peggle-online.log", "a"))) fprintf(log, "launcher: start failed (%lu)\n", GetLastError()), fclose(log);
+        MessageBoxA(0, "Cannot start PeggleGame.exe.", "Peggle Online", MB_ICONERROR);
         return 1;
     }
     WaitForSingleObject(pi.hProcess, INFINITE);
@@ -229,6 +229,6 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE prev, LPSTR args, int show) {
         }
         RegCloseKey(gk);
     }
-    if ((log = fopen("peggle-online.log", "a"))) fprintf(log, "finestrella: gioco chiuso, codice %lu\n", rc), fclose(log);
+    if ((log = fopen("peggle-online.log", "a"))) fprintf(log, "launcher: game closed, exit code %lu\n", rc), fclose(log);
     return 0;
 }

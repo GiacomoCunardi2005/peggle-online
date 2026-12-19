@@ -135,7 +135,7 @@ static void __fastcall h_set_music_tempo(void *self, void *edx, double tempo) {
         o_set_music_tempo(self, tempo);
     } else {
         static LONG logged;
-        if (!InterlockedExchange(&logged, 1)) logf_("BASS non disponibile: cambio di tempo saltato");
+        if (!InterlockedExchange(&logged, 1)) logf_("BASS unavailable: tempo change skipped");
     }
 }
 
@@ -186,7 +186,7 @@ static void net_send(u8 type, const void *data, u32 len) {
         memcpy(m->data, &len, 4); m->data[4] = type; if (len) memcpy(m->data + 5, data, len);
         if (otail) otail->next = m; else ohead = m; otail = m;
         obytes += m->len;
-        if (obytes > MAXQUEUE) { logf_("coda di invio piena: connessione chiusa"); shutdown(sock, SD_BOTH); }
+        if (obytes > MAXQUEUE) { logf_("send queue full: connection closed"); shutdown(sock, SD_BOTH); }
         SetEvent(oev);
     }
     LeaveCriticalSection(&slock);
@@ -243,7 +243,7 @@ static void session(SOCKET s) {
     bn_pow(X, speke_g, x, sizeof x); bn_to_bytes(hello + 9, X);
     if (!send_all(s, hello, HL) || !recv_all(s, rh, 9) || memcmp(rh, hello, 5)) { closesocket(s); return; }
     memcpy(&rv, rh + 5, 4);
-    if (rv != VERSION) { set_title("ERRORE: versioni della mod diverse, reinstallate entrambi"); closesocket(s); return; }
+    if (rv != VERSION) { set_title("ERROR: mod versions differ, both of you reinstall"); closesocket(s); return; }
     if (!recv_all(s, rh + 9, 256)) { closesocket(s); return; }
     bn_from_bytes(Y, rh + 9);
     int ok = bn_valid(Y);
@@ -259,9 +259,9 @@ static void session(SOCKET s) {
     }
     SecureZeroMemory(x, sizeof x); SecureZeroMemory(kb, sizeof kb);
     if (!ok) {
-        if (is_host && ++auth_fail >= 20) { host_locked = 1; set_title("ERRORE: troppi tentativi con un codice sbagliato, riavvia il gioco"); }
-        else if (!is_host) set_title("ERRORE: l'host non riconosce il codice, controllalo");
-        logf_("handshake fallito (%s)", is_host ? "codice dell'ospite sbagliato" : "host non autenticato");
+        if (is_host && ++auth_fail >= 20) { host_locked = 1; set_title("ERROR: too many wrong-code attempts, restart the game"); }
+        else if (!is_host) set_title("ERROR: the host does not recognise the code, check it");
+        logf_("handshake failed (%s)", is_host ? "guest code wrong" : "host not authenticated");
         closesocket(s); return;
     }
     to = 0; setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (char *)&to, sizeof to);
@@ -277,13 +277,13 @@ static void session(SOCKET s) {
     enqueue(hm);
     Sender *sp = malloc(sizeof *sp); sp->s = s; sp->sid = my;
     CloseHandle(CreateThread(0, 0, sender_thread, sp, 0, 0));
-    set_title(is_host ? "amico connesso" : "connesso all'host");
+    set_title(is_host ? "friend connected" : "connected to host");
 
     for (;;) {
         u8 h[5]; u32 len;
         if (!recv_all(s, h, 5)) break;
         memcpy(&len, h, 4);
-        if (len > MAXMSG) { logf_("messaggio troppo grande (%u byte): connessione chiusa", len); break; }
+        if (len > MAXMSG) { logf_("message too big (%u bytes): connection closed", len); break; }
         Msg *m = malloc(sizeof(Msg) + len); m->next = 0; m->sid = my; m->type = h[4]; m->len = len;
         if (len && !recv_all(s, m->data, len)) { free(m); break; }
         enqueue(m);
@@ -293,7 +293,7 @@ static void session(SOCKET s) {
     if (current) { lost = 1; connected = 0; sock = INVALID_SOCKET; free_list(ohead); ohead = otail = 0; obytes = 0; SetEvent(oev); }
     LeaveCriticalSection(&slock);
     closesocket(s);
-    if (current) { set_title("CONNESSIONE PERSA - partita in pausa, riconnessione in corso..."); }
+    if (current) { set_title("CONNECTION LOST - game paused, reconnecting..."); }
 }
 
 int upnp_map(int port, char *ext_ip, int ext_len);   // upnp.cpp
@@ -329,7 +329,7 @@ static HANDLE cf_spawn(const char *args) {
     SECURITY_ATTRIBUTES sa = { sizeof sa, 0, TRUE };
     HANDLE f = CreateFileA("cloudflared.log", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, CREATE_ALWAYS, 0, 0);
     if (f == INVALID_HANDLE_VALUE) {
-        logf_("impossibile aprire cloudflared.log (%lu)", GetLastError());
+        logf_("cannot open cloudflared.log (%lu)", GetLastError());
         return 0;
     }
     STARTUPINFOA si = { sizeof si }; si.dwFlags = STARTF_USESTDHANDLES; si.hStdOutput = si.hStdError = f;
@@ -337,7 +337,7 @@ static HANDLE cf_spawn(const char *args) {
     snprintf(cmd, sizeof cmd, "cloudflared.exe %s", args);
     int ok = CreateProcessA(0, cmd, 0, 0, TRUE, CREATE_NO_WINDOW, 0, 0, &si, &pi);
     CloseHandle(f);
-    logf_("avvio %s: %s", cmd, ok ? "ok" : "fallito");
+    logf_("start %s: %s", cmd, ok ? "ok" : "failed");
     if (!ok) return 0;
     AssignProcessToJobObject(cf_job, pi.hProcess);
     CloseHandle(pi.hThread);
@@ -379,12 +379,12 @@ static const char *cf_err;
 static void host_waiting(void) {
     char msg[200];
     if (cf_err)         snprintf(msg, sizeof msg, "%s", cf_err);
-    else if (waiting_dns) snprintf(msg, sizeof msg, "codice %s: attendo il DNS Cloudflare (puo' richiedere alcuni minuti)...", code);
-    else if (publish_err) snprintf(msg, sizeof msg, "ERRORE: il codice %s non e' ancora pubblicato (internet / ntfy.sh?), riprovo...", code);
-    else if (code[0])        snprintf(msg, sizeof msg, "codice per l'amico: %s - %s", code, published ? "PRONTO, in attesa dell'amico" : "preparazione del tunnel...");
-    else if (tunnel_host[0]) snprintf(msg, sizeof msg, "in attesa dell'amico - indirizzo da mandargli (gia' copiato): %s", tunnel_host);
-    else if (have_cf)   snprintf(msg, sizeof msg, "apertura del tunnel Cloudflare...");
-    else                snprintf(msg, sizeof msg, "in attesa dell'amico sulla porta %d", port);
+    else if (waiting_dns) snprintf(msg, sizeof msg, "code %s: waiting for Cloudflare DNS (may take a few minutes)...", code);
+    else if (publish_err) snprintf(msg, sizeof msg, "ERROR: code %s is not published yet (internet / ntfy.sh?), retrying...", code);
+    else if (code[0])        snprintf(msg, sizeof msg, "code for your friend: %s - %s", code, published ? "READY, waiting for your friend" : "preparing the tunnel...");
+    else if (tunnel_host[0]) snprintf(msg, sizeof msg, "waiting for your friend - address to send them (already copied): %s", tunnel_host);
+    else if (have_cf)   snprintf(msg, sizeof msg, "opening the Cloudflare tunnel...");
+    else                snprintf(msg, sizeof msg, "waiting for your friend on port %d", port);
     set_title(msg);
 }
 
@@ -404,8 +404,8 @@ static DWORD WINAPI host_tunnel_thread(LPVOID unused) {
         }
         if (!tunnel_host[0]) {
             prep_start = 0;
-            cf_err = cf ? "ERRORE: tunnel Cloudflare non partito (internet?), riprovo..."
-                        : "ERRORE: cloudflared.exe non parte (antivirus? reinstalla), riprovo...";
+            cf_err = cf ? "ERROR: Cloudflare tunnel did not start (internet?), retrying..."
+                        : "ERROR: cloudflared.exe will not start (antivirus? reinstall), retrying...";
             host_waiting();
             if (cf) { TerminateProcess(cf, 1); CloseHandle(cf); }
             Sleep(10000); continue;
@@ -421,12 +421,12 @@ static DWORD WINAPI host_tunnel_thread(LPVOID unused) {
         if (!connected && !lost) host_waiting();
         int resolved = 0;
         DWORD dns_started = GetTickCount(), last_notice = dns_started;
-        logf_("tunnel creato: attendo la pubblicazione DNS");
+        logf_("tunnel created: waiting for DNS publication");
         while (WaitForSingleObject(cf, 0) == WAIT_TIMEOUT) {
             if (dns_ready(tunnel_host)) { resolved = 1; break; }
             DWORD now = GetTickCount();
             if ((DWORD)(now - last_notice) >= 60000) {
-                logf_("DNS del tunnel ancora non disponibile dopo %lu secondi",
+                logf_("tunnel DNS still unavailable after %lu seconds",
                       (unsigned long)((DWORD)(now - dns_started) / 1000));
                 last_notice = now;
             }
@@ -434,12 +434,12 @@ static DWORD WINAPI host_tunnel_thread(LPVOID unused) {
         }
         waiting_dns = 0;
         if (!resolved) {
-            logf_("tunnel terminato durante l'attesa DNS: riavvio");
+            logf_("tunnel ended while waiting for DNS: restarting");
             CloseHandle(cf);
             Sleep(3000);
             continue;
         }
-        logf_("DNS del tunnel disponibile dopo %lu secondi",
+        logf_("tunnel DNS available after %lu seconds",
               (unsigned long)((DWORD)(GetTickCount() - dns_started) / 1000));
 
         // Publish only a resolvable tunnel. Refresh the address every hour.
@@ -448,7 +448,7 @@ static DWORD WINAPI host_tunnel_thread(LPVOID unused) {
             if (ntfy(code, body, 0, 0) < 0) {
                 publish_err = 1;
                 if (!connected && !lost) host_waiting();
-                logf_("pubblicazione del codice fallita, riprovo");
+                logf_("publishing the code failed, retrying");
                 if (WaitForSingleObject(cf, 10000) != WAIT_TIMEOUT) break;
                 continue;
             }
@@ -456,12 +456,12 @@ static DWORD WINAPI host_tunnel_thread(LPVOID unused) {
                 publish_err = 0;
                 published = 1;
                 prep_start = 0;
-                logf_("pubblicato indirizzo per il codice %s", code);
+                logf_("address published for code %s", code);
                 if (!connected && !lost) host_waiting();
             }
             if (WaitForSingleObject(cf, 3600 * 1000) != WAIT_TIMEOUT) break;
         }
-        logf_("cloudflared terminato: riavvio il tunnel");
+        logf_("cloudflared exited: restarting the tunnel");
         CloseHandle(cf);
     }
 }
@@ -490,8 +490,8 @@ static DWORD WINAPI net_thread(LPVOID unused) {
             if (!bind(ls, (struct sockaddr *)&a, sizeof a)) { bound = 1; port += 2 * i; }
         }
         if (!bound || listen(ls, 4)) {
-            logf_("bind/listen sulla porta %d fallito (%d)", port, WSAGetLastError());
-            set_title("ERRORE: porta occupata");
+            logf_("bind/listen on port %d failed (%d)", port, WSAGetLastError());
+            set_title("ERROR: port in use");
             return 0;
         }
         if (have_cf) {
@@ -500,9 +500,9 @@ static DWORD WINAPI net_thread(LPVOID unused) {
         } else {
             char ip[64] = "", msg[160];
             if (upnp_map(port, ip, sizeof ip))
-                snprintf(msg, sizeof msg, "in attesa dell'amico - indirizzo da dargli: %s porta %d", ip, port);
+                snprintf(msg, sizeof msg, "waiting for your friend - address to give them: %s port %d", ip, port);
             else
-                snprintf(msg, sizeof msg, "in attesa dell'amico sulla porta %d (UPnP non disponibile: apri la porta TCP sul router)", port);
+                snprintf(msg, sizeof msg, "waiting for your friend on port %d (UPnP unavailable: open the TCP port on your router)", port);
             set_title(msg);
         }
         for (;;) {
@@ -514,7 +514,7 @@ static DWORD WINAPI net_thread(LPVOID unused) {
         }
     }
     HANDLE access = 0; char want[128], clip[512];
-    set_title("connessione all'host...");
+    set_title("connecting to the host...");
     for (;;) {
         const char *target = peer_addr; int tport = port;
         if (have_cf && (!peer_addr[0] || strstr(peer_addr, "trycloudflare.com"))) {
@@ -528,8 +528,8 @@ static DWORD WINAPI net_thread(LPVOID unused) {
                 static int asked;
                 if (!tunnel_host[0] && !asked++) {
                     char m[120];
-                    if (code[0]) snprintf(m, sizeof m, "cerco la partita con codice %s (l'host deve aver avviato il gioco)...", code);
-                    else snprintf(m, sizeof m, "copia l'indirizzo ....trycloudflare.com che ti ha mandato l'amico");
+                    if (code[0]) snprintf(m, sizeof m, "looking for the game with code %s (the host must have started the game)...", code);
+                    else snprintf(m, sizeof m, "copy the ....trycloudflare.com address your friend sent you");
                     set_title(m);
                 }
                 Sleep(code[0] ? 4000 : 1000); continue;
@@ -540,9 +540,9 @@ static DWORD WINAPI net_thread(LPVOID unused) {
                 local_port = free_port(port + 1);
                 char args[300]; snprintf(args, sizeof args, "access tcp --hostname %s --url 127.0.0.1:%d", want, local_port);
                 access = cf_spawn(args);
-                if (!access) { set_title("ERRORE: cloudflared.exe non parte (antivirus? reinstalla), riprovo..."); Sleep(5000); continue; }
+                if (!access) { set_title("ERROR: cloudflared.exe will not start (antivirus? reinstall), retrying..."); Sleep(5000); continue; }
                 strcpy(tunnel_host, want);
-                set_title("connessione all'host tramite Cloudflare...");
+                set_title("connecting to the host through Cloudflare...");
                 Sleep(3000);
             }
             target = "127.0.0.1"; tport = local_port;
@@ -603,14 +603,14 @@ static void send_snapshot(u8 type, u32 seq) {
     free(*keep); *keep = msg_copy(type, buf, len);
     free(buf);
     ((void (__thiscall *)(void *, int))(*(void ***)w)[0])(w, 1);   // delete w
-    logf_("inviato %s seq=%u (%u byte)", type == M_SNAP ? "SNAP" : "SHOT", seq, len - 4);
+    logf_("sent %s seq=%u (%u byte)", type == M_SNAP ? "SNAP" : "SHOT", seq, len - 4);
 }
 
 static int apply_snapshot(Msg *m) {
     DataWriter w = {0};
     w.vtbl = (void *)game->datawriter_vtbl; w.mem = m->data + 4; w.pos = w.len = m->len - 4;
     char ok = ((SetSyncPoint_t)game->set_syncpoint)(board(), &w, 0);
-    logf_("applicato %s (%u byte) ok=%d", m->type == M_SNAP ? "SNAP" : "SHOT", m->len - 4, ok);
+    logf_("applied %s (%u bytes) ok=%d", m->type == M_SNAP ? "SNAP" : "SHOT", m->len - 4, ok);
     return ok;
 }
 
@@ -634,7 +634,7 @@ static void process_messages(char *l) {
         switch (m->type) {
         case M_HELLO: {
             u32 v = 0; if (m->len >= 4) memcpy(&v, m->data, 4);
-            if (v != VERSION) set_title("ERRORE: versioni della mod diverse");
+            if (v != VERSION) set_title("ERROR: mod versions differ");
             lost = 0; synced = 0;
             if (pending_snap) { free(pending_snap); pending_snap = 0; }
             // A shot of mine the friend may not have whole: send it again from its start
@@ -646,7 +646,7 @@ static void process_messages(char *l) {
                 for (int i = 0; i < nmine; i++) net_send(M_CLICK, &mine[i], sizeof(Click));
                 net_send(M_TICK, &step, 4);
                 if (!shooting) net_send(M_DONE, 0, 0);
-                logf_("riconnesso: rimando il tiro in corso (%d click, passo %u)", nmine, step);
+                logf_("reconnected: resending the shot in progress (%d clicks, step %u)", nmine, step);
             }
             net_send(M_STATE, &has, 4);
             // new friend: the host may not shoot until the guest has acked a fresh snapshot
@@ -657,7 +657,7 @@ static void process_messages(char *l) {
             if (!has && following) {
                 // the shooter restarted its game: the shot is lost, go back to the start of the turn
                 following = 0; nclick = clickpos = 0;
-                if (is_host && turn_snap) { apply_snapshot(turn_snap); prev_state = -1; logf_("tiro dell'amico perso: si torna all'inizio del turno"); }
+                if (is_host && turn_snap) { apply_snapshot(turn_snap); prev_state = -1; logf_("friend's shot lost: back to the start of the turn"); }
             }
             break; }
         case M_SHOTOK: shot_open = 0; break;
@@ -816,13 +816,13 @@ static void show_title(void) {
 }
 static void set_title(const char *s) {
     char t[200];
-    snprintf(t, sizeof t, "Peggle Online %s - %s", is_host ? "(host)" : "(ospite)", s);
+    snprintf(t, sizeof t, "Peggle Online %s - %s", is_host ? "(host)" : "(guest)", s);
     EnterCriticalSection(&tlock);
     int changed = strcmp(t, status) != 0;
     if (changed) {
         strcpy(status, t);
         status_since = GetTickCount();
-        status_timer = !strstr(s, "connesso");   // "amico connesso", "connesso all'host": no timer
+        status_timer = !strstr(s, "connected");   // "friend connected", "connected to host": no timer
     }
     LeaveCriticalSection(&tlock);
     if (changed) logf_("%s", t);
@@ -912,7 +912,7 @@ static int is_primary(void *surf) {
     DWORD caps[4] = { 0 };
     if (((GetCaps_t)(*(void ***)surf)[14])(surf, caps) >= 0 && (caps[0] & 0x200)) {   // DDSCAPS_PRIMARYSURFACE
         primary = surf;
-        logf_("superficie primaria trovata");
+        logf_("primary surface found");
         return 1;
     }
     return 0;
@@ -934,7 +934,7 @@ static HRESULT blt_scaled(Blt_t o_blt, void *self, RECT *dst, void *src, RECT *s
     }
     // always the whole frame: the game may send only its dirty rectangles
     static RECT last;
-    if (memcmp(&last, &f, sizeof f)) { last = f; logf_("immagine scalata a %ldx%ld", f.right - f.left, f.bottom - f.top); }
+    if (memcmp(&last, &f, sizeof f)) { last = f; logf_("scaled image %ldx%ld", f.right - f.left, f.bottom - f.top); }
     RECT d = f, s = { 0, 0, GAME_W, GAME_H };
     OffsetRect(&d, o.x, o.y);
     return o_blt(self, &d, src, &s, flags, fx);
@@ -967,7 +967,7 @@ static int hook_surface_blt(void) {
         }
         ((ULONG (__stdcall *)(void *))ddv[2])(dd);
     }
-    logf_("Blt di DirectDraw agganciato (v1 %s, v7 %s)", o_blt_v[0] ? "si" : "no", o_blt_v[1] ? "si" : "no");
+    logf_("DirectDraw Blt hooked (v1 %s, v7 %s)", o_blt_v[0] ? "yes" : "no", o_blt_v[1] ? "yes" : "no");
     return ok;
 }
 static BOOL WINAPI h_screen_to_client(HWND h, POINT *pt) {
@@ -990,7 +990,7 @@ static LRESULT CALLBACK h_wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     return IsWindowUnicode(h) ? CallWindowProcW(o_wndproc, h, m, wp, lp) : CallWindowProcA(o_wndproc, h, m, wp, lp);
 }
 static DWORD WINAPI window_thread(LPVOID unused) {   // makes the game window resizable once it's there
-    if (!hook_surface_blt()) { logf_("finestra ridimensionabile: DirectDraw non agganciato"); return 0; }
+    if (!hook_surface_blt()) { logf_("resizable window: DirectDraw not hooked"); return 0; }
     for (;;) {
         Sleep(500);
         HWND h = 0; EnumWindows(find_win, (LPARAM)&h);
@@ -1029,11 +1029,11 @@ static DWORD WINAPI window_thread(LPVOID unused) {   // makes the game window re
                     Sleep(1500);
                     SetWindowPos(h, 0, x, y, ww - 1, wh - 1, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE);
                     SetWindowPos(h, 0, x, y, ww, wh, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE);
-                    logf_("finestra ingrandita a %dx%d", cw, ch);
+                    logf_("window enlarged to %dx%d", cw, ch);
                 }
             }
         }
-        logf_("finestra ridimensionabile attiva");
+        logf_("resizable window active");
     }
 }
 // cnc-ddraw (the ddraw.dll in the game folder) does the upscaling: only give its window the starting size
@@ -1064,14 +1064,14 @@ static DWORD WINAPI cnc_size_thread(LPVOID unused) {
         int x = mi.rcWork.left + (mi.rcWork.right - mi.rcWork.left - ww) / 2, y = mi.rcWork.top + (mi.rcWork.bottom - mi.rcWork.top - wh) / 2;
         SetWindowPos(h, 0, x, y, ww - 1, wh - 1, SWP_NOZORDER | SWP_NOACTIVATE);
         SetWindowPos(h, 0, x, y, ww, wh, SWP_NOZORDER | SWP_NOACTIVATE);
-        logf_("cnc-ddraw: finestra %dx%d", cw, ch);
+        logf_("cnc-ddraw: window %dx%d", cw, ch);
         return 0;
     }
     return 0;
 }
 static void scaling_init(void) {
     if (cnc_ddraw()) {
-        logf_("upscaling con cnc-ddraw: ingrandimento interno spento");
+        logf_("upscaling with cnc-ddraw: internal scaling off");
         CloseHandle(CreateThread(0, 0, cnc_size_thread, 0, 0, 0));
         return;
     }
@@ -1086,14 +1086,14 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID r) {
     DWORD len = GetModuleFileNameA(0, exe, MAX_PATH);
     GameBuild build = len && len < MAX_PATH ? identify_game(exe, hex) : GAME_UNKNOWN;
     if (build == GAME_UNKNOWN) {
-        logf_("versione di Peggle non riconosciuta (%s): mod disattivata", hex);
+        logf_("unrecognised Peggle version (%s): mod disabled", hex);
         return TRUE;
     }
     game = &layouts[build];
-    logf_("versione di Peggle riconosciuta: %s", build == GAME_102 ? "1.0.2" : "1.01");
+    logf_("recognised Peggle version: %s", build == GAME_102 ? "1.0.2" : "1.01");
     config();
-    logf_("mod caricata: mode=%s address=%s port=%d", enabled ? (is_host ? "host" : "join") : "off", peer_addr, port);
-    if (GetPrivateProfileIntA("online", "sblocca", 1, ".\\peggle-online.ini")) {
+    logf_("mod loaded: mode=%s address=%s port=%d", enabled ? (is_host ? "host" : "join") : "off", peer_addr, port);
+    if (GetPrivateProfileIntA("online", "unlock", 1, ".\\peggle-online.ini")) {
         // Unlock the menus and character picker for the recognized Steam builds.
         static const u8 jump[] = { 0xEB };
         static const u8 nop_branch[] = { 0x90, 0x90 };
@@ -1109,10 +1109,10 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID r) {
         patch(game->character_progress, jump, sizeof jump);
         patch(game->character_limit, last_character, sizeof last_character);
         patch(game->random_character_progress, random_stage, sizeof random_stage);
-        logf_("Duello, Sfide, livelli e personaggi sbloccati");
+        logf_("Duel, Challenges, levels and characters unlocked");
     }
     o_set_music_tempo = hook(game->set_music_tempo, h_set_music_tempo, 6);
-    if (GetPrivateProfileIntA("online", "finestra_scalabile", 1, ".\\peggle-online.ini")) scaling_init();
+    if (GetPrivateProfileIntA("online", "resizable_window", 1, ".\\peggle-online.ini")) scaling_init();
     if (!enabled) return TRUE;
     InitializeCriticalSection(&tlock);
     InitializeCriticalSection(&qlock);

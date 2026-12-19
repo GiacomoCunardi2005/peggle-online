@@ -1,124 +1,167 @@
 # Peggle Online
 
-Gioca il **Duello** di Peggle Deluxe (Steam) con un amico, anche su un'altra rete.
-Per collegarvi vi scambiate solo un **codice di 4 cifre**. Niente porte da aprire sul router, niente account.
+Play the **Duel** mode of Peggle Deluxe (Steam) with a friend, even on another network.
+To connect you only share a **4-digit code**. No router ports to open, no accounts.
 
-## 1. Installa (una volta, tutti e due)
+> Unofficial fan mod. Not affiliated with or endorsed by PopCap or Electronic Arts.
+> It contains **no game files**: you need your own copy of Peggle Deluxe on Steam.
+> Use at your own risk, and read [Safety](#safety--transparency) below.
 
-**Windows:** scarica [Installa-Peggle-Online.cmd](https://github.com/GiacomoCunardi2005/peggle-online/releases/latest/download/Installa-Peggle-Online.cmd)
-e aprilo con doppio clic. Se Windows dice "PC protetto", clicca *Ulteriori informazioni* → *Esegui comunque*.
+## 1. Install (once, both players)
 
-**Linux** (Steam + Proton), incolla nel terminale:
+**Windows:** download [Install-Peggle-Online.cmd](https://github.com/GiacomoCunardi2005/peggle-online/releases/latest/download/Install-Peggle-Online.cmd)
+and double-click it. If Windows says "protected your PC", click *More info* → *Run anyway*
+(the file is a 3-line script that runs [install.ps1](install.ps1) – read it first if you like).
+
+**Linux** (Steam + Proton), paste in a terminal:
 ```bash
 curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.0/install.sh | bash
 ```
 
-## 2. Gioca
-1. Avvia Peggle da Steam come sempre: si apre una finestrella **Peggle Online**.
-2. Chi ospita clicca **Ospita una partita** e legge il codice (es. `4821`) all'amico.
-3. L'amico scrive il codice e clicca **Unisciti**.
-4. Tutti e due: **Duello → Play a Friend → Play Now**.
+## 2. Play
+1. Start Peggle from Steam as usual: a small **Peggle Online** window opens.
+2. The host clicks **Host a game** and tells the friend the code (e.g. `4821`).
+3. The friend types the code and clicks **Join**.
+4. Both: **Duel → Play a Friend → Play Now**.
 
-Non serve fare le cose nello stesso momento: l'amico può entrare anche minuti dopo, e chi
-entra per ultimo si ritrova la partita dell'altro (stesso livello, pioli, personaggi, punteggi).
-**Livello e personaggi li decide chi ospita**: l'amico può scegliere quello che vuole (anche
-Random), appena entra il suo gioco viene sostituito con quello dell'host.
-Mentre tira l'avversario vedi la sua mira e il suo tiro in diretta; il tuo cannone è bloccato.
+Nobody has to be ready at the same moment: the friend can join minutes later, and whoever
+joins last gets the other player's game (same level, pegs, characters, scores).
+**The host decides the level and characters**: the friend can pick anything (even Random);
+as soon as they join, their game is replaced with the host's.
+While the opponent shoots you see their aim and their shot live; your cannon is locked.
 
-Nel Duello online ognuno muove solo nel proprio turno; finché l'amico non è collegato nessuno
-dei due può tirare. Giocando online il gioco parte in finestra, così il titolo mostra lo stato.
-**Upscaling FSR** (da v4.0): il gioco si apre in una finestra grande (la misura 4:3 più grande che sta
-sullo schermo, es. 1600x1200 su 1440p) e ridimensionabile, ingrandito sulla scheda video con AMD FSR
-tramite [cnc-ddraw](https://github.com/FunkyFr3sh/cnc-ddraw) (MIT), fluido come l'originale. Vale anche
-giocando da soli; l'"accelerazione 3D" del gioco viene spenta solo mentre è aperto. Per disattivarlo:
-`upscaling=0` in `peggle-online.ini`.
+In the online Duel each player moves only on their own turn; until the friend is connected
+neither can shoot. When playing online the game runs in a window so the title bar can show
+the status.
 
-Se la connessione cade la partita va **in pausa** (anche la pallina in volo si ferma) e il titolo
-dice *CONNESSIONE PERSA*. Quando l'altro torna, il tiro interrotto viene rigiocato dall'inizio
-sui due PC e si riprende dallo stesso punto. Se chi stava tirando chiude il gioco, quel tiro
-si annulla e si riparte dall'inizio del turno. Riaprendo il gioco l'host ritrova lo stesso
-codice per 3 ore.
+**FSR upscaling** (since v4.0): the game opens in a large, resizable window (the biggest 4:3
+size that fits your screen, e.g. 1600x1200 on 1440p), upscaled on the GPU with AMD FSR through
+[cnc-ddraw](https://github.com/FunkyFr3sh/cnc-ddraw) (MIT), as smooth as the original. It also applies
+when playing solo; the game's "3D acceleration" setting is turned off only while it is running.
+To disable it: `upscaling=0` in `peggle-online.ini`.
 
-Per giocare da soli c'è il pulsante **Gioca da solo**. La mod rende selezionabili i livelli
-e i dieci personaggi fin da subito. Per usare i blocchi della progressione originale,
-imposta `sblocca=0` nella sezione `[online]` di `peggle-online.ini`.
+If the connection drops the game **pauses** (even the ball in flight stops) and the title says
+*CONNECTION LOST*. When the other player is back, the interrupted shot is replayed from the start
+on both PCs and play resumes from the same point. If the shooter closes the game, that shot is
+cancelled and the turn restarts. If the host reopens the game, they get the same code back for 3 hours.
 
-**Togliere la mod:** Steam → Peggle → Proprietà → File installati → *Verifica integrità dei file*,
-poi cancella `ddraw.dll` dalla cartella del gioco.
+To play alone there is the **Play solo** button. The mod makes all levels and all ten characters
+selectable from the start. To use the original progression locks, set `unlock=0` in the
+`[online]` section of `peggle-online.ini` (older versions called it `sblocca`).
 
-## Come funziona
-- Chi ospita apre un tunnel Cloudflare gratuito (`cloudflared.exe`, avviato e chiuso col gioco):
-  la connessione è peer-to-peer attraverso Cloudflare, senza server nostri.
-- L'indirizzo del tunnel viene pubblicato su [ntfy.sh](https://ntfy.sh) sotto il codice; il gioco
-  dell'amico lo legge da lì. Il codice vale ~12 ore e viene ripubblicato ogni ora.
-- Le 4 cifre servono anche ad autenticarsi, con SPEKE (scambio di chiavi autenticato dal
-  codice, gruppo MODP 2048 bit): chi non conosce il codice non può provare combinazioni fuori
-  linea, ogni tentativo è una connessione e dopo 20 sbagliati l'host smette di accettare.
-  Restano 10.000 codici possibili: per una partita tra amici va bene, non usarlo per altro.
-- Il codice riconosce le build di Peggle Deluxe 1.01 e 1.0.2 di Steam tramite SHA-256.
-  Usa i file originali della stessa edizione del gioco, inclusa la cartella `properties`.
-  Con un eseguibile sconosciuto il launcher avvia il gioco in solitaria.
-- Gli installer scaricano versioni fisse e controllano lo SHA-256 dei file scaricati prima di
-  toccare il gioco.
-- La partita resta identica perché a ogni turno l'host manda lo stato completo e ogni tiro
-  viene rigiocato in modo deterministico. Dettagli in [PIANO.md](PIANO.md).
+**Removing the mod:** Steam → Peggle → Properties → Installed Files → *Verify integrity of game files*,
+then delete `ddraw.dll` from the game folder.
 
-Su Linux, dentro Steam, la finestrella fa usare al gioco l'audio ALSA invece di PulseAudio: con PulseAudio
-Proton restava bloccato circa un minuto all'avvio ("non risponde"). Il suono passa comunque da PipeWire.
+## How it works
+- The host opens a free Cloudflare tunnel (`cloudflared.exe`, started and stopped with the game):
+  the connection goes peer-to-peer through Cloudflare, with no server of ours.
+- The tunnel address is published on [ntfy.sh](https://ntfy.sh) under the code; the friend's game
+  reads it from there. The code lasts ~12 hours and is republished every hour.
+- The 4 digits are also used to authenticate, with SPEKE (password-authenticated key exchange,
+  2048-bit MODP group): someone who doesn't know the code cannot try combinations offline, every
+  attempt is a live connection, and after 20 wrong ones the host stops accepting.
+  Only 10,000 codes exist: fine for a game between friends, don't use it for anything else.
+- The mod recognises the Steam builds of Peggle Deluxe 1.01 and 1.0.2 by SHA-256.
+  Use the original files of the same game edition, including the `properties` folder.
+  With an unknown executable the launcher starts the game in solo mode.
+- The installers download pinned versions and check the SHA-256 of every download before
+  touching the game.
+- The game stays identical on both PCs because on every turn the host sends the complete state
+  and every shot is replayed deterministically. Details in [DESIGN.md](DESIGN.md).
 
-Se il codice non funziona, controlla se il titolo della finestra di chi ospita dice **PRONTO**.
-Per trovare i log su entrambi i PC, apri **Steam → Peggle Deluxe → Proprietà → File
-installati → Sfoglia**. `peggle-online.log` mostra l'avvio e la connessione, mentre
-`cloudflared.log` mostra lo stato del tunnel.
+On Linux, inside Steam, the launcher makes the game use ALSA audio instead of PulseAudio: with
+PulseAudio, Proton hung for about a minute at start-up ("not responding"). Sound still goes through PipeWire.
 
-## File
-- `launcher.c` → `PeggleLauncher.exe`, installato come `Peggle.exe` (la finestrella).
-- `mod.c`, `game_build.h`, `ntfy.h`, `upnp.cpp`, `bass.spec` → `bass.dll`, la mod (inoltra tutto alla `bass_orig.dll` originale).
-- `install.sh`, `install.ps1`, `Installa-Peggle-Online.cmd`: installer.
-- `build.sh`: compila tutto con `winegcc` (Wine ≥ 9).
+If the code doesn't work, check whether the host's window title says **READY**.
+To find the logs on both PCs, open **Steam → Peggle Deluxe → Properties → Installed Files →
+Browse**. `peggle-online.log` shows start-up and connection, `cloudflared.log` shows the tunnel.
 
-## Schema
+## Safety & transparency
 
-Cosa parte quando avvii Peggle da Steam, e da dove passano i dati:
+**What it changes.** The installer backs up the original files, then puts these in your Peggle
+folder: `bass.dll` (a proxy that forwards to the original, kept as `bass_orig.dll`, and hooks the
+game in memory), `Peggle.exe` (the launcher window), `PeggleGame.exe` (the real game, extracted from
+your own `Peggle.exe`), `cloudflared.exe`, and the cnc-ddraw files. Outside that folder it only sets a few
+per-user display/audio values (Steam's Peggle key; Wine overrides under Proton), and puts the display
+ones back when the game exits.
+
+**What goes over the network.**
+- `ntfy.sh` receives the 4-digit code, a random host ID and the tunnel hostname. Nothing else.
+- Cloudflare carries the game traffic through the tunnel.
+- With the tunnel (the default) the host's game accepts connections only from the local
+  `cloudflared`, and every connection must pass the code check before anything is processed.
+- No telemetry, no accounts, no ads.
+
+**Risks to know about.**
+- The code has only 10,000 values: play with people you know and don't reuse the code.
+- Both players must run the same mod version; the game refuses to connect otherwise.
+- Antivirus software may flag `bass.dll`/`Peggle.exe` (a DLL proxy with in-memory hooks looks
+  like a game cheat to heuristics) or `cloudflared.exe` (a legitimate tunnelling tool). You can check
+  them yourself, see below.
+- It's an unofficial game mod: if you wouldn't run one on a PC, don't install it there.
+
+**Check it yourself.**
+- Read the sources: [`mod.c`](mod.c), [`launcher.c`](launcher.c), [`ntfy.h`](ntfy.h), [`upnp.cpp`](upnp.cpp)
+  (about 1,700 lines of C/C++ in total).
+- The installers contain the SHA-256 of each binary they download and abort on any mismatch
+  ([`install.sh`](install.sh), [`install.ps1`](install.ps1)). `cloudflared` comes from Cloudflare's
+  official GitHub releases, `ddraw.dll` from the cnc-ddraw release.
+- Rebuild the binaries from source with `./build.sh` and compare with the release (builds may not be
+  byte-identical across toolchain versions).
+
+## Files
+- `launcher.c` → `PeggleLauncher.exe`, installed as `Peggle.exe` (the small window).
+- `mod.c`, `game_build.h`, `ntfy.h`, `upnp.cpp`, `bass.spec` → `bass.dll`, the mod (forwards everything to the original `bass_orig.dll`).
+- `install.sh`, `install.ps1`, `Install-Peggle-Online.cmd`: installers.
+- `build.sh`: builds everything with `winegcc` (Wine ≥ 9, clang + lld).
+- `cnc-ddraw/`: [cnc-ddraw](https://github.com/FunkyFr3sh/cnc-ddraw) (MIT) files used for upscaling.
+
+## Diagrams
+
+What starts when you launch Peggle from Steam, and where the data goes:
 
 ```mermaid
 flowchart LR
-    subgraph PCH["PC di chi ospita"]
-        LH["Peggle.exe<br/>(finestrella)"] -->|avvia| GH["PeggleGame.exe<br/>+ bass.dll (mod)"]
-        GH -->|avvia| CH["cloudflared<br/>tunnel"]
+    subgraph PCH["Host's PC"]
+        LH["Peggle.exe<br/>(small window)"] -->|starts| GH["PeggleGame.exe<br/>+ bass.dll (mod)"]
+        GH -->|starts| CH["cloudflared<br/>tunnel"]
     end
-    subgraph PCO["PC dell'amico"]
-        LO["Peggle.exe<br/>(finestrella)"] -->|avvia| GO["PeggleGame.exe<br/>+ bass.dll (mod)"]
-        GO -->|avvia| CO["cloudflared<br/>access"]
+    subgraph PCO["Friend's PC"]
+        LO["Peggle.exe<br/>(small window)"] -->|starts| GO["PeggleGame.exe<br/>+ bass.dll (mod)"]
+        GO -->|starts| CO["cloudflared<br/>access"]
     end
     CH <-->|TLS| CF(("Cloudflare"))
     CO <-->|TLS| CF
-    GH -.->|"codice → indirizzo tunnel"| N[("ntfy.sh")]
-    N -.->|"legge l'indirizzo"| GO
+    GH -.->|"code → tunnel address"| N[("ntfy.sh")]
+    N -.->|"reads the address"| GO
 ```
 
-Una partita, passo per passo:
+One game, step by step:
 
 ```mermaid
 sequenceDiagram
     participant H as Host (mod)
     participant N as ntfy.sh
-    participant O as Amico (mod)
-    H->>N: prenota il codice 4821
-    H->>H: apre il tunnel Cloudflare
-    H->>N: 4821 → indirizzo del tunnel
-    O->>N: cerca 4821
-    N-->>O: indirizzo del tunnel
-    O->>H: si collega attraverso Cloudflare
-    H->>O: SPEKE: chiavi dal codice
-    O->>H: prova di conoscere il codice
-    H->>O: prova di conoscerlo anche lui
-    H->>O: stato completo (livello, pioli, personaggi, punti)
-    loop ogni turno
-        Note over H,O: tira solo chi ha il turno, l'altro ha il cannone bloccato
-        H->>O: mira, tiro e click di chi tira (o viceversa)
-        O->>H: conferma: stesso risultato
-        H->>O: nuovo stato completo
+    participant O as Friend (mod)
+    H->>N: reserves code 4821
+    H->>H: opens the Cloudflare tunnel
+    H->>N: 4821 → tunnel address
+    O->>N: looks up 4821
+    N-->>O: tunnel address
+    O->>H: connects through Cloudflare
+    H->>O: SPEKE: keys derived from the code
+    O->>H: proof of knowing the code
+    H->>O: proof of knowing it too
+    H->>O: full state (level, pegs, characters, scores)
+    loop every turn
+        Note over H,O: only the player on turn shoots, the other cannon is locked
+        H->>O: aim, shot and clicks of the shooter (or vice versa)
+        O->>H: confirmation: same result
+        H->>O: new full state
     end
-    Note over H,O: connessione persa → pausa su entrambi,<br/>al ritorno il tiro interrotto riparte dall'inizio
+    Note over H,O: connection lost → both pause,<br/>when back the interrupted shot restarts from the beginning
 ```
+
+## License
+[MIT](LICENSE) for the code in this repository. cnc-ddraw is MIT as well (see `cnc-ddraw/LICENSE.txt`).
+Peggle is a trademark of its owners; no game assets are distributed here.

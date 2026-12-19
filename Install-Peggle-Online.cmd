@@ -1,5 +1,5 @@
 @echo off
-rem Peggle Online: doppio clic per installare la mod (serve Peggle Deluxe su Steam)
+rem Peggle Online: double-click to install the mod (requires Peggle Deluxe on Steam)
 powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.0/install.ps1 | iex"
 echo.
 pause
