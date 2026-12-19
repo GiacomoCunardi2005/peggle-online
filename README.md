@@ -1,10 +1,10 @@
 # Peggle Online
 
-Play the **Duel** mode of Peggle Deluxe (Steam) with a friend, even on another network.
+Play the **Duel** mode of Peggle Deluxe, Peggle Nights or Peggle Extreme (Steam) with a friend, even on another network.
 To connect you only share a **4-digit code**. No router ports to open, no accounts.
 
 > Unofficial fan mod. Not affiliated with or endorsed by PopCap or Electronic Arts.
-> It contains **no game files**: you need your own copy of Peggle Deluxe on Steam.
+> It contains **no game files**: you need your own copy of the game on Steam.
 > Use at your own risk, and read [Safety](#safety--transparency) below.
 
 ## 1. Install (once, both players)
@@ -15,8 +15,18 @@ and double-click it. If Windows says "protected your PC", click *More info* → 
 
 **Linux** (Steam + Proton), paste in a terminal:
 ```bash
-curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.0/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.1/install.sh | bash
 ```
+
+**Peggle Nights:** on Windows use [Install-Peggle-Nights-Online.cmd](https://github.com/GiacomoCunardi2005/peggle-online/releases/latest/download/Install-Peggle-Nights-Online.cmd)
+instead; on Linux:
+```bash
+curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.1/install.sh | PEGGLE_GAME=nights bash
+```
+**Peggle Extreme:** [Install-Peggle-Extreme-Online.cmd](https://github.com/GiacomoCunardi2005/peggle-online/releases/latest/download/Install-Peggle-Extreme-Online.cmd)
+on Windows, `PEGGLE_GAME=extreme` instead of `nights` on Linux.
+
+Both players must play the same game (Deluxe with Deluxe, Nights with Nights, Extreme with Extreme).
 
 ## 2. Play
 1. Start Peggle from Steam as usual: a small **Peggle Online** window opens.
@@ -34,7 +44,7 @@ In the online Duel each player moves only on their own turn; until the friend is
 neither can shoot. When playing online the game runs in a window so the title bar can show
 the status.
 
-**FSR upscaling** (since v4.0): the game opens in a large, resizable window (the biggest 4:3
+**FSR upscaling** (since v4.0, Peggle Deluxe only for now): the game opens in a large, resizable window (the biggest 4:3
 size that fits your screen, e.g. 1600x1200 on 1440p), upscaled on the GPU with AMD FSR through
 [cnc-ddraw](https://github.com/FunkyFr3sh/cnc-ddraw) (MIT), as smooth as the original. It also applies
 when playing solo; the game's "3D acceleration" setting is turned off only while it is running.
@@ -61,13 +71,17 @@ then delete `ddraw.dll` from the game folder.
   2048-bit MODP group): someone who doesn't know the code cannot try combinations offline, every
   attempt is a live connection, and after 20 wrong ones the host stops accepting.
   Only 10,000 codes exist: fine for a game between friends, don't use it for anything else.
-- The mod recognises the Steam builds of Peggle Deluxe 1.01 and 1.0.2 by SHA-256.
+- The mod recognises the Steam builds of Peggle Deluxe 1.01 and 1.0.2 and of Peggle Nights and Peggle Extreme by SHA-256.
   Use the original files of the same game edition, including the `properties` folder.
   With an unknown executable the launcher starts the game in solo mode.
 - The installers download pinned versions and check the SHA-256 of every download before
   touching the game.
 - The game stays identical on both PCs because on every turn the host sends the complete state
   and every shot is replayed deterministically. Details in [DESIGN.md](DESIGN.md).
+- Peggle Nights support: the game addresses come from our own disassembly, cross-checked with the
+  reverse-engineering notes of [supermandrew/peggleonline](https://github.com/supermandrew/peggleonline) (MIT),
+  a different Nights online mod. Peggle Extreme runs on the Deluxe engine: its addresses were found by
+  matching Deluxe 1.01's code.
 
 On Linux, inside Steam, the launcher makes the game use ALSA audio instead of PulseAudio: with
 PulseAudio, Proton hung for about a minute at start-up ("not responding"). Sound still goes through PipeWire.
@@ -80,8 +94,8 @@ Browse**. `peggle-online.log` shows start-up and connection, `cloudflared.log` s
 
 **What it changes.** The installer backs up the original files, then puts these in your Peggle
 folder: `bass.dll` (a proxy that forwards to the original, kept as `bass_orig.dll`, and hooks the
-game in memory), `Peggle.exe` (the launcher window), `PeggleGame.exe` (the real game, extracted from
-your own `Peggle.exe`), `cloudflared.exe`, and the cnc-ddraw files. Outside that folder it only sets a few
+game in memory), `Peggle.exe` / `PeggleNights.exe` / `PeggleExtreme.exe` (the launcher window), `PeggleGame.exe` (the real game,
+extracted from your own copy), `cloudflared.exe`, and on Deluxe the cnc-ddraw files. Outside that folder it only sets a few
 per-user display/audio values (Steam's Peggle key; Wine overrides under Proton), and puts the display
 ones back when the game exits.
 
@@ -112,7 +126,7 @@ ones back when the game exits.
 ## Files
 - `launcher.c` → `PeggleLauncher.exe`, installed as `Peggle.exe` (the small window).
 - `mod.c`, `game_build.h`, `ntfy.h`, `upnp.cpp`, `bass.spec` → `bass.dll`, the mod (forwards everything to the original `bass_orig.dll`).
-- `install.sh`, `install.ps1`, `Install-Peggle-Online.cmd`: installers.
+- `install.sh`, `install.ps1`, `Install-Peggle-Online.cmd`, `Install-Peggle-Nights-Online.cmd`, `Install-Peggle-Extreme-Online.cmd`: installers.
 - `build.sh`: builds everything with `winegcc` (Wine ≥ 9, clang + lld).
 - `cnc-ddraw/`: [cnc-ddraw](https://github.com/FunkyFr3sh/cnc-ddraw) (MIT) files used for upscaling.
 

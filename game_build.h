@@ -6,7 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 
-typedef enum { GAME_UNKNOWN, GAME_101, GAME_102 } GameBuild;
+typedef enum { GAME_UNKNOWN, GAME_101, GAME_102, GAME_NIGHTS, GAME_EXTREME } GameBuild;
 
 static int sha256_file(const char *path, char hex[65]) {
     HANDLE f = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, 0, 0);
@@ -27,6 +27,10 @@ static GameBuild identify_game(const char *path, char hex[65]) {
         return GAME_101;
     if (!strcmp(hex, "020c9c6a64cd3dc3b5106a8cd503100313089dbc77e28022139683c7065d9bc3"))
         return GAME_102;
+    if (!strcmp(hex, "63831a348ef9f3f0af8637aa9a86fc615ace184002b846e13bce9647b4551e4c"))
+        return GAME_NIGHTS;
+    if (!strcmp(hex, "d8091f6393652c8c2196b7f72c5c4d2fd56af6b96b6257f152bcd3ac0a9f82b9"))
+        return GAME_EXTREME;
     return GAME_UNKNOWN;
 }
 

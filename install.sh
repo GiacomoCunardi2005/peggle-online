@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Peggle Online - installs the mod on Linux (Steam + Proton).
-# Usage: curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.0/install.sh | bash
+# Usage: curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.1/install.sh | bash
+# Peggle Nights / Extreme (PEGGLE_GAME=extreme): curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.1/install.sh | PEGGLE_GAME=nights bash
 # Everything is downloaded and verified (SHA-256) before any game file is touched.
 set -euo pipefail
-TAG=v4.0
+TAG=v4.1
 BASE=${BASE:-https://github.com/GiacomoCunardi2005/peggle-online/releases/download/$TAG}
 CF=${CF:-https://github.com/cloudflare/cloudflared/releases/download/2026.12.2/cloudflared-windows-amd64.exe}
 SHA_STEAM=d37a37e305e468dc48fd88eeb4e1056a086881e1be14f66f3590c99a88c44d4c      # Steam Peggle.exe 1.01
@@ -11,13 +12,24 @@ SHA_EXE_102=5cb305a61506065978b4befd619662523cb1a934c9bcbcfcf51c7042241122fa    
 SHA_GAME_102=020c9c6a64cd3dc3b5106a8cd503100313089dbc77e28022139683c7065d9bc3   # extracted game 1.0.2
 SHA_BASSORIG=3627adef7e04dd7aa9b8e116d0afc11dcee40d0e09d573210a4f86bdc81a80b6   # original bass.dll
 SHA_GAME=fb5236ffd85fae4c66378d0367d01fed4230b9d4db73d24dff754e9919177a13       # game without the DRM launcher
-SHA_BASS=0a12ba7261d1884d5ea92651d17e67fb4c41a3c97efce0909719c2cafb9f2c36
-SHA_LAUNCHER=36d7789b31e4cbc3aba0bc69a0a965b0f5d21d31a92f85745ccc351d548c5b73
+SHA_BASS=8e38e5050fa53562700086ef3f8cfc929ca85a3946c16cab2d70d67cb64d2a4f
+SHA_LAUNCHER=275be730ef603fc6f6c3614c0013aaaec797eeb6e54434f86fd7659eb462d00a
 SHA_DDRAW=85e0f7d530dfda134793a57cb3e76b0287dcc96892ee57162dd68f47283b03a9   # cnc-ddraw 7.1.0.0 (upscaling FSR)
 SHA_FSR=5e4f814de1f7cb5b1ddae857e325fcfcc1868798a03ea782cf06106503ef2c7e
 SHA_FSR1=714aefb863d42e21d876dde55b8c2c6748773426ffe6393e36a25b6d6c6e0de8
 SHA_CF=6957105acaf646bd45a85f651057bde93738a7124dc41d6324f8abfe530a7264         # cloudflared 2026.12.2
 OFF=1855906   # the real game inside Steam's Peggle.exe
+SHA_NIGHTS_EXE=98bb17b774eaf6eeb07df5979e1f008846722c73dd31c0a6e2eede6933c38352   # Steam PeggleNights.exe
+SHA_NIGHTS_GAME=63831a348ef9f3f0af8637aa9a86fc615ace184002b846e13bce9647b4551e4c  # game inside it
+OFF_NIGHTS=1925538
+SHA_EXTREME_EXE=a6983e8fa10dc311455cc1bf6180bd4adce1fa92f72e513acaa14f28f3e89c7f   # Steam PeggleExtreme.exe
+SHA_EXTREME_GAME=d8091f6393652c8c2196b7f72c5c4d2fd56af6b96b6257f152bcd3ac0a9f82b9  # game inside it
+
+case "${PEGGLE_GAME:-deluxe}" in
+  nights|Nights) NAME="Peggle Nights"; EXE=PeggleNights.exe; BACKUP=PeggleNights_steam.exe ;;
+  extreme|Extreme) NAME="Peggle Extreme"; EXE=PeggleExtreme.exe; BACKUP=PeggleExtreme_steam.exe ;;
+  *)             NAME="Peggle Deluxe"; EXE=Peggle.exe;       BACKUP=Peggle_steam.exe ;;
+esac
 
 fail() { echo; echo "ERROR: $*"; echo "No game file was modified."; exit 1; }
 sha() { if [ -f "$1" ]; then sha256sum "$1" | cut -d' ' -f1; fi; }
@@ -27,18 +39,18 @@ if [ -z "$G" ]; then
   for s in "$HOME/.local/share/Steam" "$HOME/.steam/steam" "$HOME/.var/app/com.valvesoftware.Steam/.local/share/Steam"; do
     vdf="$s/steamapps/libraryfolders.vdf"; [ -f "$vdf" ] || continue
     while IFS= read -r lib; do
-      if [ -f "$lib/steamapps/common/Peggle Deluxe/Peggle.exe" ]; then G="$lib/steamapps/common/Peggle Deluxe"; break 2; fi
+      if [ -f "$lib/steamapps/common/$NAME/$EXE" ]; then G="$lib/steamapps/common/$NAME"; break 2; fi
     done < <(echo "$s"; grep -oP '"path"\s*"\K[^"]+' "$vdf")
   done
 fi
-if [ -z "$G" ] || [ ! -f "$G/Peggle.exe" ]; then fail "Peggle Deluxe not found. Give the folder: ... | PEGGLE_DIR=\"/path/to/Peggle Deluxe\" bash"; fi
+if [ -z "$G" ] || [ ! -f "$G/$EXE" ]; then fail "$NAME not found. Give the folder: ... | PEGGLE_DIR=\"/path/to/$NAME\" bash"; fi
 cd "$G"; echo "Game folder: $G"
 
 # Use the original in place, or the backup when the launcher is already installed.
 is_mod() { [ -f "$1" ] && LC_ALL=C grep -aq -e "peggle-online" -e "PeggleOnline" "$1"; }
-if ! is_mod Peggle.exe; then GAME_EXE=Peggle.exe
-elif [ -f Peggle_steam.exe ]; then GAME_EXE=Peggle_steam.exe
-else fail "Original Peggle.exe not found. Verify the game files in Steam and try again."; fi
+if ! is_mod "$EXE"; then GAME_EXE=$EXE
+elif [ -f "$BACKUP" ]; then GAME_EXE=$BACKUP
+else fail "Original $EXE not found. Verify the game files in Steam and try again."; fi
 
 GAME_HASH=$(sha "$GAME_EXE")
 EXPECTED_GAME=
@@ -46,6 +58,8 @@ case "$GAME_HASH" in
   "$SHA_STEAM") EXPECTED_GAME=$SHA_GAME ;;
   "$SHA_EXE_102") EXPECTED_GAME=$SHA_GAME_102 ;;
   "$SHA_GAME_102") EXPECTED_GAME=$SHA_GAME_102; OFF=0 ;;
+  "$SHA_NIGHTS_EXE") EXPECTED_GAME=$SHA_NIGHTS_GAME; OFF=$OFF_NIGHTS ;;
+  "$SHA_EXTREME_EXE") EXPECTED_GAME=$SHA_EXTREME_GAME ;;
   *)
     echo "WARNING: unrecognised Peggle version (SHA-256 $GAME_HASH)."
     echo "  Installing anyway; online mode stays off."
@@ -57,7 +71,7 @@ else fail "Original bass.dll not found. Verify the game files in Steam and try a
 
 T=$(mktemp -d "$G/.peggle-online-XXXXXX"); trap 'rm -rf "$T"' EXIT
 get() {   # url file sha
-  echo "Scarico $2..."
+  echo "Downloading $2..."
   if ! curl -fsSL --retry 3 "$1" -o "$T/$2"; then fail "download of $2 failed (connection?)"; fi
   if [ "$(sha "$T/$2")" != "$3" ]; then fail "downloaded $2 is not the expected file"; fi
 }
@@ -68,33 +82,40 @@ fi
 tail -c +$((OFF + 1)) "$GAME_EXE" > "$T/PeggleGame.exe"
 if [ -n "$EXPECTED_GAME" ]; then [ "$(sha "$T/PeggleGame.exe")" = "$EXPECTED_GAME" ] || fail "game extraction failed"
 else [ "$(head -c 2 "$T/PeggleGame.exe")" = MZ ] || fail "game extraction failed"
-  echo "  Gioco estratto: SHA-256 $(sha "$T/PeggleGame.exe")"; fi
+  echo "  Extracted game: SHA-256 $(sha "$T/PeggleGame.exe")"; fi
 get "$BASE/bass.dll" bass.dll "$SHA_BASS"
 get "$BASE/PeggleLauncher.exe" PeggleLauncher.exe "$SHA_LAUNCHER"
-get "$BASE/ddraw.dll" ddraw.dll "$SHA_DDRAW"
-get "$BASE/fsr.glsl" fsr.glsl "$SHA_FSR"
-get "$BASE/fsr.glsl.pass1" fsr.glsl.pass1 "$SHA_FSR1"
+if [ "$EXE" = Peggle.exe ]; then   # FSR upscaling (cnc-ddraw): only tested with Peggle Deluxe so far
+  get "$BASE/ddraw.dll" ddraw.dll "$SHA_DDRAW"
+  get "$BASE/fsr.glsl" fsr.glsl "$SHA_FSR"
+  get "$BASE/fsr.glsl.pass1" fsr.glsl.pass1 "$SHA_FSR1"
+fi
 if [ "$(sha cloudflared.exe)" != "$SHA_CF" ]; then get "$CF" cloudflared.exe "$SHA_CF"; fi
 
 # apply: first copy the originals, then replace (rename in the same folder)
-if [ "$GAME_EXE" = Peggle.exe ] && [ "$(sha Peggle_steam.exe)" != "$GAME_HASH" ]; then
-  cp -p Peggle.exe "$T/Peggle_steam.exe"
-  mv -f "$T/Peggle_steam.exe" Peggle_steam.exe
+if [ "$GAME_EXE" = "$EXE" ] && [ "$(sha "$BACKUP")" != "$GAME_HASH" ]; then
+  cp -p "$EXE" "$T/$BACKUP"
+  mv -f "$T/$BACKUP" "$BACKUP"
 fi
 [ -f bass_orig.dll ] || cp -p bass.dll bass_orig.dll
 mv -f "$T/PeggleGame.exe" PeggleGame.exe
 mv -f "$T/bass.dll" bass.dll
-mv -f "$T/ddraw.dll" ddraw.dll
-mkdir -p Shaders/interpolation
-mv -f "$T/fsr.glsl" "$T/fsr.glsl.pass1" Shaders/interpolation/
+if [ -f "$T/ddraw.dll" ]; then
+  mv -f "$T/ddraw.dll" ddraw.dll
+  mkdir -p Shaders/interpolation
+  mv -f "$T/fsr.glsl" "$T/fsr.glsl.pass1" Shaders/interpolation/
+fi
 if [ -f "$T/cloudflared.exe" ]; then mv -f "$T/cloudflared.exe" cloudflared.exe; fi
-mv -f "$T/PeggleLauncher.exe" Peggle.exe       # last: Steam only starts the launcher window if everything is in place
-[ -f peggle-online.ini ] || printf '[online]\nunlock=1\n' > peggle-online.ini
+mv -f "$T/PeggleLauncher.exe" "$EXE"       # last: Steam only starts the launcher window if everything is in place
+if [ ! -f peggle-online.ini ]; then
+  if [ "$EXE" = Peggle.exe ]; then printf '[online]\nunlock=1\n' > peggle-online.ini
+  else printf '[online]\nunlock=1\nresizable_window=0\n' > peggle-online.ini; fi
+fi
 
 echo
-echo "Done! Start Peggle from Steam: a small window opens."
+echo "Done! Start $NAME from Steam: a small window opens."
 echo "  The host clicks 'Host' and gives the 4-digit code to their friend."
 echo "  The friend types the code and clicks 'Join'."
-echo "Then both of you: Duello -> Play a Friend -> Play Now."
-echo "To remove the mod: Steam -> Peggle -> Properties -> Installed Files -> Verify integrity,"
-echo "  then delete ddraw.dll from the game folder."
+echo "Then both of you: Duel -> Play a Friend -> Play Now."
+echo "To remove the mod: Steam -> $NAME -> Properties -> Installed Files -> Verify integrity."
+if [ -f ddraw.dll ]; then echo "  Then delete ddraw.dll from the game folder."; fi

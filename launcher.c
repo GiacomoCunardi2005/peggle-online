@@ -1,4 +1,4 @@
-// Peggle Online launcher: installed as Peggle.exe, so Steam starts it.
+// Peggle Online launcher: installed as Peggle.exe (Nights / Extreme: PeggleNights.exe / PeggleExtreme.exe), so Steam starts it.
 // Asks Host / Join (4-digit code) / Solo, writes peggle-online.ini, then runs
 // the real game (PeggleGame.exe) and waits for it so Steam sees it running.
 #include <windows.h>
@@ -121,9 +121,10 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE prev, LPSTR args, int show) {
         return 1;
     }
     char hex[65] = "";
-    if (identify_game("PeggleGame.exe", hex) == GAME_UNKNOWN) {
+    GameBuild build = identify_game("PeggleGame.exe", hex);
+    if (build == GAME_UNKNOWN) {
         MessageBoxA(0, "Unrecognised Peggle version. The game will start in solo mode.\n"
-                       "Online play supports the recognised Peggle Deluxe 1.01 and 1.0.2 builds.",
+                       "Online play supports the recognised Peggle Deluxe 1.01 / 1.0.2, Peggle Nights and Peggle Extreme builds.",
                     "Peggle Online", MB_ICONWARNING);
         set("mode", "off");
         strcpy(mode, "off");
@@ -160,7 +161,7 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE prev, LPSTR args, int show) {
               GetFileAttributesA("ddraw.dll") != INVALID_FILE_ATTRIBUTES;
     HKEY gk = 0; DWORD old_mode = 0, old_3d = 0, sz = 4; int had_mode = 0, had_3d = 0;
     if ((cnc || strcmp(mode, "off")) &&
-        !RegCreateKeyExA(HKEY_CURRENT_USER, "Software\\Steam\\Peggle", 0, 0, 0, KEY_QUERY_VALUE | KEY_SET_VALUE, 0, &gk, 0)) {
+        !RegCreateKeyExA(HKEY_CURRENT_USER, build == GAME_NIGHTS ? "Software\\Steam\\PeggleNights" : build == GAME_EXTREME ? "Software\\Steam\\PeggleExtreme" : "Software\\Steam\\Peggle", 0, 0, 0, KEY_QUERY_VALUE | KEY_SET_VALUE, 0, &gk, 0)) {
         DWORD want_mode = cnc ? 1 : 0, zero = 0;
         had_mode = !RegQueryValueExA(gk, "ScreenMode", 0, 0, (BYTE *)&old_mode, &sz); sz = 4;
         had_3d = !RegQueryValueExA(gk, "Is3D", 0, 0, (BYTE *)&old_3d, &sz);

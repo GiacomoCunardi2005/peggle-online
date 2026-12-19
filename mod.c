@@ -1,7 +1,7 @@
-// Peggle Deluxe 1.01 / 1.0.2 (Steam) - online Duel mod.
+// Peggle Deluxe 1.01 / 1.0.2, Peggle Nights and Peggle Extreme (Steam) - online Duel mod.
 // Built as a bass.dll proxy: every BASS_* export forwards to bass_orig.dll (bass.spec).
 // Addresses are for the exact game builds identified in game_build.h (base 0x400000).
-// See PIANO.md for the design.
+// See DESIGN.md for the design.
 #include <winsock2.h>
 #include <windows.h>
 #include <stdio.h>
@@ -16,13 +16,7 @@ typedef unsigned char u8;
 typedef unsigned int u32;
 
 // ---------------------------------------------------------------- game layout
-// These object offsets are shared by both builds.
-#define APP_BOARD      0x7b8               // Board*
-#define BOARD_LOGIC    0x154               // LogicMgr*
-#define LOGIC_STATE    0x004               // 1 PreShot, 2 Shot, 3 PostShot ...
-#define LOGIC_ISDUEL   0x124
-#define LOGIC_PLAYER   0x128               // player whose turn it is (0/1)
-#define LOGIC_ANGLE    0x0e0               // gun angle (radians)
+#define LOGIC_STATE    0x004               // 1 PreShot, 2 Shot, 3 PostShot ... (same in every build)
 
 typedef struct {
     u32 app_ptr, datawriter_vtbl;
@@ -33,6 +27,11 @@ typedef struct {
     u32 duel_lock, level_lock, level_picker_lock, challenge_lock;
     u32 character_progress, character_limit, random_character_progress;
     int mousemove_len, mousedrag_len;
+    // object offsets: App->Board*, Board->LogicMgr*; LogicMgr: two-player flag, player to move, gun angle (radians)
+    u32 app_board, board_logic, l_isduel, l_player, l_angle;
+    // Peggle Nights is built with LTCG (this in EAX/EBX, own conventions): non-zero = use the register-convention
+    // path, and this is the Board vtable (Update and the mouse methods are hooked there).
+    u32 board_vtbl;
 } GameLayout;
 
 static const GameLayout layouts[] = {
@@ -48,6 +47,7 @@ static const GameLayout layouts[] = {
         .character_progress = 0x004b2d44,
         .character_limit = 0x00405e30, .random_character_progress = 0x0040f607,
         .mousemove_len = 10, .mousedrag_len = 6,
+        .app_board = 0x7b8, .board_logic = 0x154, .l_isduel = 0x124, .l_player = 0x128, .l_angle = 0x0e0,
     },
     [GAME_102] = {
         .app_ptr = 0x0066344c, .datawriter_vtbl = 0x005fde6c,
@@ -61,6 +61,33 @@ static const GameLayout layouts[] = {
         .character_progress = 0x004b7f48,
         .character_limit = 0x00405b70, .random_character_progress = 0x0040eb02,
         .mousemove_len = 7, .mousedrag_len = 10,
+        .app_board = 0x7b8, .board_logic = 0x154, .l_isduel = 0x124, .l_player = 0x128, .l_angle = 0x0e0,
+    },
+    // Peggle Nights 1.0 (Steam), the game extracted from PeggleNights.exe. Addresses from our own disassembly,
+    // cross-checked with the notes in supermandrew/peggleonline (MIT).
+    [GAME_NIGHTS] = {
+        .app_ptr = 0x006cbe10, .datawriter_vtbl = 0x00670684,
+        .board_update = 0x0040e460, .logic_update = 0x004771a0, .beginshot = 0x0046c230,
+        .get_syncpoint = 0x00405d00, .set_syncpoint = 0x00405db0, .set_gun_angle = 0x00468d00,
+        .app_board = 0x864, .board_logic = 0x720, .l_isduel = 0x1a8, .l_player = 0x1ac, .l_angle = 0x0ec,
+        .duel_lock = 0x004c1f51,           // jge after "stage reached >= 1": always open the Duel
+        .board_vtbl = 0x006864a4,
+    },
+    // Peggle Extreme (Steam): the Deluxe 1.01 engine. Every address found by matching Deluxe 1.01's code
+    // (relative calls and absolute addresses masked); the patched bytes are checked identical. Extreme has
+    // fewer characters, so the two character-limit patches are left out.
+    [GAME_EXTREME] = {
+        .app_ptr = 0x0068b414, .datawriter_vtbl = 0x006116f0,
+        .audio_backend = 0x0068b54c, .set_music_tempo = 0x0054a780,
+        .board_update = 0x00410880, .logic_update = 0x00472e30, .beginshot = 0x0046a830,
+        .mousedown = 0x00472570, .mouseup = 0x0045e7b0, .mousemove = 0x0043d470,
+        .mousedrag = 0x0043d4c0, .mousewheel = 0x0043d540,
+        .get_syncpoint = 0x00424870, .set_syncpoint = 0x00424920, .set_gun_angle = 0x00436f70,
+        .duel_lock = 0x004a8a36, .level_lock = 0x004036c0,
+        .level_picker_lock = 0x004929c5, .challenge_lock = 0x004a8aed,
+        .character_progress = 0x004b1ff4,
+        .mousemove_len = 10, .mousedrag_len = 6,
+        .app_board = 0x7b8, .board_logic = 0x154, .l_isduel = 0x124, .l_player = 0x128, .l_angle = 0x0e0,
     },
 };
 static const GameLayout *game;
@@ -88,10 +115,10 @@ static MouseXY_t    o_mousemove, o_mousedrag;
 static MouseWheel_t o_mousewheel;
 static SetMusicTempo_t o_set_music_tempo;
 
-static char *board(void) { char *app = *(char **)game->app_ptr; return app ? *(char **)(app + APP_BOARD) : 0; }
+static char *board(void) { char *app = *(char **)game->app_ptr; return app ? *(char **)(app + game->app_board) : 0; }
 static int  st(char *l)  { return *(int *)(l + LOGIC_STATE); }
-static int  cur(char *l) { return *(int *)(l + LOGIC_PLAYER); }
-static int  duel(char *l) { return l && *(u8 *)(l + LOGIC_ISDUEL); }
+static int  cur(char *l) { return *(int *)(l + game->l_player); }
+static int  duel(char *l) { return l && *(u8 *)(l + game->l_isduel); }
 // states that belong to a shot in flight / its aftermath
 static int shot_state(int s) { return s == 2 || s == 3 || s == 4 || s == 6 || s == 7 || s == 10; }
 
@@ -104,6 +131,7 @@ static void logf_(const char *fmt, ...) {
 // ---------------------------------------------------------------- hooks
 static void patch(u32 at, const u8 *b, int n) {
     DWORD old;
+    if (!at) return;                     // not known for this build
     if (!VirtualProtect((void *)at, n, PAGE_EXECUTE_READWRITE, &old)) return;
     memcpy((void *)at, b, n);
     VirtualProtect((void *)at, n, old, &old);
@@ -142,6 +170,8 @@ static void __fastcall h_set_music_tempo(void *self, void *edx, double tempo) {
 // ---------------------------------------------------------------- net
 enum { M_HELLO = 1, M_SNAP, M_ACK, M_SHOT, M_CLICK, M_TICK, M_DONE, M_AIM, M_READY, M_AUTH, M_SHOTOK, M_STATE };
 #define VERSION 4
+#define NIGHTS_BIT 0x100   // Deluxe and Nights snapshots are different: never pair them
+#define EXTREME_BIT 0x200  // nor with Extreme
 #define MAXMSG (1u << 20)                  // biggest message accepted (snapshots are ~8 KB)
 #define MAXQUEUE (4u << 20)                // unsent bytes before the link is declared dead
 #define PORT_DEFAULT 27615
@@ -237,13 +267,16 @@ static void session(SOCKET s) {
     setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (char *)&to, sizeof to);
     enum { HL = 5 + 4 + 256 };
     u8 hello[HL] = { (u8)(HL - 5), (HL - 5) >> 8, 0, 0, M_HELLO }, rh[HL], x[40];
-    u32 v = VERSION, rv = 0; memcpy(hello + 5, &v, 4);
+    u32 v = VERSION | (game->board_vtbl ? NIGHTS_BIT : 0) | (game == &layouts[GAME_EXTREME] ? EXTREME_BIT : 0), rv = 0; memcpy(hello + 5, &v, 4);
     limb X[BN], Y[BN], K[BN];
     BCryptGenRandom(0, x, sizeof x, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
     bn_pow(X, speke_g, x, sizeof x); bn_to_bytes(hello + 9, X);
     if (!send_all(s, hello, HL) || !recv_all(s, rh, 9) || memcmp(rh, hello, 5)) { closesocket(s); return; }
     memcpy(&rv, rh + 5, 4);
-    if (rv != VERSION) { set_title("ERROR: mod versions differ, both of you reinstall"); closesocket(s); return; }
+    if (rv != v) {
+        set_title(((rv ^ v) & ~(NIGHTS_BIT | EXTREME_BIT)) == 0 ? "ERROR: you are playing different Peggle games (Deluxe / Nights / Extreme)" : "ERROR: mod versions differ, both of you reinstall");
+        closesocket(s); return;
+    }
     if (!recv_all(s, rh + 9, 256)) { closesocket(s); return; }
     bn_from_bytes(Y, rh + 9);
     int ok = bn_valid(Y);
@@ -593,11 +626,34 @@ static float last_aim = 1e9f; static int aim_tick;
 
 static int online(char *l) { return enabled && connected && duel(l); }
 
+// Peggle Nights: the board copy does not hold the random numbers, so the Sexy::Rand Mersenne Twister
+// (624 words + index, contiguous) travels with every snapshot and both PCs draw alike from then on.
+#define MT_ADDR 0x704268u
+#define MT_LEN  2500u
+static u32 mt_len(void) { return game->board_vtbl ? MT_LEN : 0; }
+
+static DataWriter *get_sync(void) {
+    if (game->board_vtbl) return ((DataWriter *(__stdcall *)(void *))game->get_syncpoint)(board());
+    return ((GetSyncPoint_t)game->get_syncpoint)(board());
+}
+static char set_sync(char *b, DataWriter *w) {
+    if (!game->board_vtbl) return ((SetSyncPoint_t)game->set_syncpoint)(b, w, 0);
+    static u32 fn; fn = game->set_syncpoint; char r;   // ECX = writer, EDX = board, one stack argument (0)
+    __asm__ volatile("pushl $0\n\tcall *%3" : "=a"(r) : "c"(w), "d"(b), "m"(fn) : "ebx", "esi", "edi", "memory", "cc");
+    return r;
+}
+static void set_gun_angle(char *l, float a) {
+    if (!game->board_vtbl) { ((SetGunAngle_t)game->set_gun_angle)(l, a); return; }
+    static u32 fn; fn = game->set_gun_angle; u32 bits; memcpy(&bits, &a, 4);   // ESI = LogicMgr, float on the stack
+    __asm__ volatile("pushl %2\n\tcall *%1" : "+S"(l) : "m"(fn), "g"(bits) : "eax", "ecx", "edx", "ebx", "edi", "memory", "cc");
+}
+
 static void send_snapshot(u8 type, u32 seq) {
-    DataWriter *w = ((GetSyncPoint_t)game->get_syncpoint)(board());
+    DataWriter *w = get_sync();
     if (!w) return;
-    u32 len = 4 + w->pos; u8 *buf = malloc(len);
+    u32 mt = mt_len(), len = 4 + w->pos + mt; u8 *buf = malloc(len);
     memcpy(buf, &seq, 4); memcpy(buf + 4, w->mem, w->pos);
+    if (mt) memcpy(buf + 4 + w->pos, (void *)MT_ADDR, mt);
     net_send(type, buf, len);
     Msg **keep = type == M_SHOT ? &shot_start : &turn_snap;   // restore points
     free(*keep); *keep = msg_copy(type, buf, len);
@@ -608,8 +664,10 @@ static void send_snapshot(u8 type, u32 seq) {
 
 static int apply_snapshot(Msg *m) {
     DataWriter w = {0};
-    w.vtbl = (void *)game->datawriter_vtbl; w.mem = m->data + 4; w.pos = w.len = m->len - 4;
-    char ok = ((SetSyncPoint_t)game->set_syncpoint)(board(), &w, 0);
+    u32 mt = mt_len(); if (m->len < 4 + mt + 16) return 0;
+    w.vtbl = (void *)game->datawriter_vtbl; w.mem = m->data + 4; w.pos = w.len = m->len - 4 - mt;
+    char ok = set_sync(board(), &w);
+    if (ok && mt) memcpy((void *)MT_ADDR, m->data + m->len - mt, mt);
     logf_("applied %s (%u bytes) ok=%d", m->type == M_SNAP ? "SNAP" : "SHOT", m->len - 4, ok);
     return ok;
 }
@@ -634,7 +692,7 @@ static void process_messages(char *l) {
         switch (m->type) {
         case M_HELLO: {
             u32 v = 0; if (m->len >= 4) memcpy(&v, m->data, 4);
-            if (v != VERSION) set_title("ERROR: mod versions differ");
+            if (v != (VERSION | (game->board_vtbl ? NIGHTS_BIT : 0) | (game == &layouts[GAME_EXTREME] ? EXTREME_BIT : 0))) set_title("ERROR: mod versions differ");
             lost = 0; synced = 0;
             if (pending_snap) { free(pending_snap); pending_snap = 0; }
             // A shot of mine the friend may not have whole: send it again from its start
@@ -688,7 +746,7 @@ static void process_messages(char *l) {
         case M_AIM:
             if (online(l) && cur(l) != me && st(l) == ST_PRESHOT && m->len >= 4) {
                 float a; memcpy(&a, m->data, 4);
-                if (a == a && a > -3.2f && a < 3.2f) ((SetGunAngle_t)game->set_gun_angle)(l, a);
+                if (a == a && a > -3.2f && a < 3.2f) set_gun_angle(l, a);
             }
             break;
         }
@@ -698,7 +756,7 @@ static void process_messages(char *l) {
 
 // ---------------------------------------------------------------- hook bodies
 static void __fastcall h_board_update(char *self, void *edx) {
-    char *l = *(char **)(self + BOARD_LOGIC);
+    char *l = *(char **)(self + game->board_logic);
     if (!duel(l)) lost = 0;                     // left the Duel: nothing to wait for
     process_messages(l);
     if (enabled && lost && duel(l)) return;    // friend dropped mid-Duel: the whole board waits (ball included)
@@ -729,31 +787,45 @@ static void __fastcall h_board_update(char *self, void *edx) {
     prev_state = following ? -1 : s;
 
     if (s == ST_PRESHOT && cur(l) == me && ++aim_tick % 3 == 0) {
-        float a = *(float *)(l + LOGIC_ANGLE);
+        float a = *(float *)(l + game->l_angle);
         if (a != last_aim) { last_aim = a; net_send(M_AIM, &a, 4); }
     }
 }
 
-static void __fastcall h_logic_update(char *self, void *edx) {
+// Peggle Nights: LogicMgr's mouse methods use hidden registers, so the Board's own mouse methods
+// (normal thiscall, they forward to LogicMgr) carry the clicks instead.
+typedef void (__thiscall *BMouse_t)(void *, int, int, int);
+typedef void (__thiscall *BMouse2_t)(void *, int, int);
+typedef void (__thiscall *BWheel_t)(void *, int);
+static BMouse_t ob_mousedown, ob_mouseup;
+static BMouse2_t ob_mousemove, ob_mousedrag;
+static BWheel_t ob_mousewheel;
+
+static void inject(char *self, Click *c) {
+    if (game->board_vtbl) (c->kind == 0 ? ob_mousedown : ob_mouseup)(board(), c->x, c->y, c->btn);
+    else if (c->kind == 0) o_mousedown(self, c->x, c->y, c->btn, c->b1, c->b2);
+    else o_mouseup(self, c->x, c->y, c->btn, c->b1);
+}
+
+static void logic_pre(char *self) {   // before every logic step
     if (following) {
         injecting = 1;
-        while (clickpos < nclick && clicks[clickpos].step <= step) {
-            Click *c = &clicks[clickpos++];
-            if (c->kind == 0) o_mousedown(self, c->x, c->y, c->btn, c->b1, c->b2);
-            else o_mouseup(self, c->x, c->y, c->btn, c->b1);
-        }
+        while (clickpos < nclick && clicks[clickpos].step <= step) inject(self, &clicks[clickpos++]);
         injecting = 0;
         step++;
     } else if (shooting) step++;
-    o_logic_update(self);
 }
+static void __fastcall h_logic_update(char *self, void *edx) { logic_pre(self); o_logic_update(self); }
 
-static void __fastcall h_beginshot(char *self, void *edx, char replay_point) {
-    o_beginshot(self, replay_point);
+static void beginshot_post(char *self) {   // right after BeginShot
     if (online(self) && cur(self) == me && !following) {
         shooting = 1; step = 0; nmine = 0; shot_open = 1;
         send_snapshot(M_SHOT, 0);
     }
+}
+static void __fastcall h_beginshot(char *self, void *edx, char replay_point) {
+    o_beginshot(self, replay_point);
+    beginshot_post(self);
 }
 
 static void send_click(char *l, u8 kind, int x, int y, int btn, char b1, char b2) {
@@ -787,6 +859,45 @@ static char __fastcall h_mousewheel(char *self, void *edx, int d) {
     return local_may_act(self) ? o_mousewheel(self, d) : 1;
 }
 
+// ---- Peggle Nights hooks. LogicMgr::Update has the LogicMgr in EAX and BeginShot in EBX (no stack arguments);
+// the thunks keep every register the callee expects and call our C code around the original.
+void *n_logic_tramp, *n_bs_tramp;
+void __cdecl n_logic_pre(char *l) { logic_pre(l); }
+void __cdecl n_bs_post(char *l) { beginshot_post(l); }
+void n_logic_thunk(void);
+void n_bs_thunk(void);
+__asm__(
+    ".text\n.globl _n_logic_thunk\n_n_logic_thunk:\n"
+    "\tpushl %eax\n\tpushl %ecx\n\tpushl %edx\n\tpushl %eax\n\tcall _n_logic_pre\n\taddl $4, %esp\n"
+    "\tpopl %edx\n\tpopl %ecx\n\tpopl %eax\n\tjmp *_n_logic_tramp\n"
+    ".globl _n_bs_thunk\n_n_bs_thunk:\n"
+    "\tpushl %ebx\n\tcall *_n_bs_tramp\n\tpopl %ebx\n\tpushl %ebx\n\tcall _n_bs_post\n\taddl $4, %esp\n\tret\n");
+
+static char *logic_of(void *b) { return *(char **)((char *)b + game->board_logic); }
+static void __fastcall nb_mousedown(void *b, void *edx, int x, int y, int btn) {
+    char *l = logic_of(b);
+    if (!local_may_act(l)) return;
+    if (online(l)) send_click(l, 0, x, y, btn, 0, 0);
+    ob_mousedown(b, x, y, btn);
+}
+static void __fastcall nb_mouseup(void *b, void *edx, int x, int y, int btn) {
+    char *l = logic_of(b);
+    if (!local_may_act(l)) return;
+    if (online(l)) send_click(l, 1, x, y, btn, 0, 0);
+    ob_mouseup(b, x, y, btn);
+}
+static void __fastcall nb_mousemove(void *b, void *edx, int x, int y) { if (local_may_act(logic_of(b))) ob_mousemove(b, x, y); }
+static void __fastcall nb_mousedrag(void *b, void *edx, int x, int y) { if (local_may_act(logic_of(b))) ob_mousedrag(b, x, y); }
+static void __fastcall nb_mousewheel(void *b, void *edx, int d) { if (local_may_act(logic_of(b))) ob_mousewheel(b, d); }
+
+static void *vt_swap(u32 vtbl, int slot, void *fn) {   // replace a virtual method; returns the original
+    void **p = (void **)(vtbl + 4 * slot); DWORD old;
+    VirtualProtect(p, 4, PAGE_READWRITE, &old);
+    void *o = *p; *p = fn;
+    VirtualProtect(p, 4, old, &old);
+    return o;
+}
+
 // ---------------------------------------------------------------- status in the window title
 static char status[200];
 static BOOL CALLBACK find_win(HWND h, LPARAM p) {
@@ -804,8 +915,8 @@ static void show_title(void) {
     DWORD ps = prep_start;
     if (ps && !connected) {   // indicative countdown until the code works
         long left = PREP_ESTIMATE - (long)((GetTickCount() - ps) / 1000);
-        if (left > 0) snprintf(t, sizeof t, "%s - pronto tra circa %ld:%02ld", status, left / 60, left % 60);
-        else snprintf(t, sizeof t, "%s - quasi pronto...", status);
+        if (left > 0) snprintf(t, sizeof t, "%s - ready in about %ld:%02ld", status, left / 60, left % 60);
+        else snprintf(t, sizeof t, "%s - almost ready...", status);
     } else if (status_timer) {
         DWORD sec = (GetTickCount() - status_since) / 1000;
         snprintf(t, sizeof t, "%s - %lu:%02lu", status, (unsigned long)(sec / 60), (unsigned long)(sec % 60));
@@ -1090,10 +1201,10 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID r) {
         return TRUE;
     }
     game = &layouts[build];
-    logf_("recognised Peggle version: %s", build == GAME_102 ? "1.0.2" : "1.01");
+    logf_("recognised Peggle version: %s", build == GAME_NIGHTS ? "Nights" : build == GAME_EXTREME ? "Extreme" : build == GAME_102 ? "Deluxe 1.0.2" : "Deluxe 1.01");
     config();
     logf_("mod loaded: mode=%s address=%s port=%d", enabled ? (is_host ? "host" : "join") : "off", peer_addr, port);
-    if (GetPrivateProfileIntA("online", "unlock", 1, ".\\peggle-online.ini")) {
+    if (game->duel_lock && GetPrivateProfileIntA("online", "unlock", 1, ".\\peggle-online.ini")) {
         // Unlock the menus and character picker for the recognized Steam builds.
         static const u8 jump[] = { 0xEB };
         static const u8 nop_branch[] = { 0x90, 0x90 };
@@ -1111,13 +1222,26 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID r) {
         patch(game->random_character_progress, random_stage, sizeof random_stage);
         logf_("Duel, Challenges, levels and characters unlocked");
     }
-    o_set_music_tempo = hook(game->set_music_tempo, h_set_music_tempo, 6);
+    if (game->set_music_tempo) o_set_music_tempo = hook(game->set_music_tempo, h_set_music_tempo, 6);
     if (GetPrivateProfileIntA("online", "resizable_window", 1, ".\\peggle-online.ini")) scaling_init();
     if (!enabled) return TRUE;
     InitializeCriticalSection(&tlock);
     InitializeCriticalSection(&qlock);
     InitializeCriticalSection(&slock);
     oev = CreateEventA(0, FALSE, FALSE, 0);
+    if (game->board_vtbl) {   // Peggle Nights
+        o_board_update  = vt_swap(game->board_vtbl, 22, h_board_update);
+        n_logic_tramp   = hook(game->logic_update, n_logic_thunk, 6);
+        n_bs_tramp      = hook(game->beginshot, n_bs_thunk, 6);
+        ob_mousemove    = vt_swap(game->board_vtbl, 52, nb_mousemove);
+        ob_mousedown    = vt_swap(game->board_vtbl, 54, nb_mousedown);
+        ob_mouseup      = vt_swap(game->board_vtbl, 56, nb_mouseup);
+        ob_mousedrag    = vt_swap(game->board_vtbl, 58, nb_mousedrag);
+        ob_mousewheel   = vt_swap(game->board_vtbl, 59, nb_mousewheel);
+        CloseHandle(CreateThread(0, 0, net_thread, 0, 0, 0));
+        CloseHandle(CreateThread(0, 0, title_thread, 0, 0, 0));
+        return TRUE;
+    }
     o_board_update = hook(game->board_update, h_board_update, 8);
     o_logic_update = hook(game->logic_update, h_logic_update, 6);
     o_beginshot    = hook(game->beginshot,    h_beginshot,    6);
