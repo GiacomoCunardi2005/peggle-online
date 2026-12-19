@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Peggle Online - installs the mod on Linux (Steam + Proton).
-# Usage: curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.1/install.sh | bash
+# Usage: curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.1/install.sh | PEGGLE_GAME=deluxe bash
 # Peggle Nights / Extreme (PEGGLE_GAME=extreme): curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.1/install.sh | PEGGLE_GAME=nights bash
 # Everything is downloaded and verified (SHA-256) before any game file is touched.
 set -euo pipefail

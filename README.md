@@ -11,7 +11,7 @@ To connect you only share a **4-digit code**. No router ports to open, no accoun
 
 | Game | Windows (download and double-click) | Linux (Steam + Proton, paste in a terminal) |
 |---|---|---|
-| Peggle Deluxe | [Install-Peggle-Online.cmd](https://github.com/GiacomoCunardi2005/peggle-online/releases/latest/download/Install-Peggle-Online.cmd) | `curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.1/install.sh \| bash` |
+| Peggle Deluxe | [Install-Peggle-Deluxe-Online.cmd](https://github.com/GiacomoCunardi2005/peggle-online/releases/latest/download/Install-Peggle-Deluxe-Online.cmd) | `curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.1/install.sh \| PEGGLE_GAME=deluxe bash` |
 | Peggle Nights | [Install-Peggle-Nights-Online.cmd](https://github.com/GiacomoCunardi2005/peggle-online/releases/latest/download/Install-Peggle-Nights-Online.cmd) | `curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.1/install.sh \| PEGGLE_GAME=nights bash` |
 | Peggle Extreme | [Install-Peggle-Extreme-Online.cmd](https://github.com/GiacomoCunardi2005/peggle-online/releases/latest/download/Install-Peggle-Extreme-Online.cmd) | `curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.1/install.sh \| PEGGLE_GAME=extreme bash` |
 
@@ -118,7 +118,7 @@ ones back when the game exits.
 ## Files
 - `launcher.c` → `PeggleLauncher.exe`, installed as `Peggle.exe` (the small window).
 - `mod.c`, `game_build.h`, `ntfy.h`, `upnp.cpp`, `bass.spec` → `bass.dll`, the mod (forwards everything to the original `bass_orig.dll`).
-- `install.sh`, `install.ps1`, `Install-Peggle-Online.cmd`, `Install-Peggle-Nights-Online.cmd`, `Install-Peggle-Extreme-Online.cmd`: installers.
+- `install.sh`, `install.ps1`, `Install-Peggle-Deluxe-Online.cmd` (also as `Install-Peggle-Online.cmd`), `Install-Peggle-Nights-Online.cmd`, `Install-Peggle-Extreme-Online.cmd`: installers.
 - `build.sh`: builds everything with `winegcc` (Wine ≥ 9, clang + lld).
 - `cnc-ddraw/`: [cnc-ddraw](https://github.com/FunkyFr3sh/cnc-ddraw) (MIT) files used for upscaling.
 

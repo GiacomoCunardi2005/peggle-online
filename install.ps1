@@ -1,5 +1,5 @@
 # Peggle Online - installs the mod on Windows (Steam).
-# Usage: double-click Install-Peggle-Online.cmd (Nights / Extreme: Install-Peggle-Nights-Online.cmd / Install-Peggle-Extreme-Online.cmd), or in PowerShell:
+# Usage: double-click Install-Peggle-Deluxe-Online.cmd (Nights / Extreme: Install-Peggle-Nights-Online.cmd / Install-Peggle-Extreme-Online.cmd), or in PowerShell:
 #   irm https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.1/install.ps1 | iex
 # Everything is downloaded and verified (SHA-256) before any game file is touched.
 $ErrorActionPreference = 'Stop'
