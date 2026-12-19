@@ -1010,6 +1010,21 @@ static DWORD WINAPI window_thread(LPVOID unused) {   // makes the game window re
             RECT r = { 0, 0, GAME_W, GAME_H };
             AdjustWindowRectEx(&r, st, FALSE, GetWindowLongA(h, GWL_EXSTYLE));
             SetWindowPos(h, 0, 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOMOVE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOACTIVATE);
+            // start bigger: the largest 4:3 size that fits the screen (whole multiples when possible: crisp)
+            MONITORINFO mi = { sizeof mi };
+            if (GetMonitorInfoA(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mi)) {
+                int bw = (r.right - r.left) - GAME_W, bh = (r.bottom - r.top) - GAME_H;    // frame size
+                int aw = mi.rcWork.right - mi.rcWork.left - bw, ah = mi.rcWork.bottom - mi.rcWork.top - bh;
+                double k = aw * 1.0 / GAME_W < ah * 1.0 / GAME_H ? aw * 1.0 / GAME_W : ah * 1.0 / GAME_H;
+                if (k >= 2) k = (int)k;
+                int cw = (int)(GAME_W * k), ch = (int)(GAME_H * k);
+                if (cw > GAME_W) {
+                    int ww = cw + bw, wh = ch + bh;
+                    SetWindowPos(h, 0, mi.rcWork.left + (mi.rcWork.right - mi.rcWork.left - ww) / 2,
+                                 mi.rcWork.top + (mi.rcWork.bottom - mi.rcWork.top - wh) / 2, ww, wh, SWP_NOZORDER | SWP_NOACTIVATE);
+                    logf_("finestra ingrandita a %dx%d", cw, ch);
+                }
+            }
         }
         logf_("finestra ridimensionabile attiva");
     }

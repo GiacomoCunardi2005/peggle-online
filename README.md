@@ -10,7 +10,7 @@ e aprilo con doppio clic. Se Windows dice "PC protetto", clicca *Ulteriori infor
 
 **Linux** (Steam + Proton), incolla nel terminale:
 ```bash
-curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v3.12/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v3.13/install.sh | bash
 ```
 
 ## 2. Gioca
@@ -27,7 +27,8 @@ Mentre tira l'avversario vedi la sua mira e il suo tiro in diretta; il tuo canno
 
 Nel Duello online ognuno muove solo nel proprio turno; finché l'amico non è collegato nessuno
 dei due può tirare. Giocando online il gioco parte in finestra, così il titolo mostra lo stato.
-La finestra si può ridimensionare o ingrandire: l'immagine viene scalata (4:3, con bande nere
+La finestra parte già ingrandita (la misura 4:3 più grande che sta sullo schermo, es. 1600x1200
+su 1440p) e si può ridimensionare: l'immagine viene scalata (4:3, con bande nere
 se serve). Per disattivarlo: `finestra_scalabile=0` in `peggle-online.ini`.
 
 Se la connessione cade la partita va **in pausa** (anche la pallina in volo si ferma) e il titolo
