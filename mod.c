@@ -850,6 +850,176 @@ static void config(void) {
     me = is_host ? 0 : 1;
 }
 
+// ---------------------------------------------------------------- resizable window (upscaling)
+// Windowed Peggle copies each 800x600 frame to the primary DirectDraw surface with Blt.
+// We let the window be resized/maximized, stretch that Blt to the client area (4:3, black bars)
+// and map mouse coordinates back to 800x600. Fullscreen is left alone.
+#define GAME_W 800
+#define GAME_H 600
+typedef HRESULT (__stdcall *Blt_t)(void *, RECT *, void *, RECT *, DWORD, void *);
+typedef HRESULT (__stdcall *GetCaps_t)(void *, DWORD *);
+typedef HRESULT (__stdcall *DDCreateEx_t)(void *, void **, const void *, void *);
+typedef BOOL (WINAPI *ScreenToClient_t)(HWND, POINT *);
+static Blt_t o_blt_v[2];
+static ScreenToClient_t o_screen_to_client;
+static WNDPROC o_wndproc;
+static volatile HWND gwin;
+static void *volatile primary;
+
+static void **iat_slot(const char *dll, const char *fn) {   // the game exe's import slot for dll!fn
+    BYTE *b = (BYTE *)GetModuleHandleA(0);
+    IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(b + ((IMAGE_DOS_HEADER *)b)->e_lfanew);
+    IMAGE_DATA_DIRECTORY d = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    if (!d.VirtualAddress) return 0;
+    for (IMAGE_IMPORT_DESCRIPTOR *id = (IMAGE_IMPORT_DESCRIPTOR *)(b + d.VirtualAddress); id->Name; id++) {
+        if (_stricmp((char *)b + id->Name, dll) || !id->OriginalFirstThunk) continue;
+        IMAGE_THUNK_DATA *on = (IMAGE_THUNK_DATA *)(b + id->OriginalFirstThunk), *ft = (IMAGE_THUNK_DATA *)(b + id->FirstThunk);
+        for (; on->u1.AddressOfData; on++, ft++)
+            if (!(on->u1.Ordinal & IMAGE_ORDINAL_FLAG) &&
+                !strcmp((char *)((IMAGE_IMPORT_BY_NAME *)(b + on->u1.AddressOfData))->Name, fn))
+                return (void **)&ft->u1.Function;
+    }
+    return 0;
+}
+static void *swap_ptr(void **slot, void *fn) {
+    DWORD old; void *o = *slot;
+    if (o == fn || !VirtualProtect(slot, sizeof *slot, PAGE_EXECUTE_READWRITE, &old)) return o;
+    *slot = fn;
+    VirtualProtect(slot, sizeof *slot, old, &old);
+    return o;
+}
+
+// letterboxed 4:3 area inside the client area; 0 when the window isn't scaled
+static int fit_rect(RECT *fit) {
+    HWND h = gwin; RECT c;
+    if (!h || IsIconic(h) || !(GetWindowLongA(h, GWL_STYLE) & WS_CAPTION) || !GetClientRect(h, &c)) return 0;
+    int w = c.right, ht = c.bottom;
+    if ((w == GAME_W && ht == GAME_H) || w < 8 || ht < 6) return 0;
+    int fw = w, fh = w * GAME_H / GAME_W;
+    if (fh > ht) { fh = ht; fw = ht * GAME_W / GAME_H; }
+    fit->left = (w - fw) / 2; fit->top = (ht - fh) / 2; fit->right = fit->left + fw; fit->bottom = fit->top + fh;
+    return 1;
+}
+static void to_game(int *x, int *y, const RECT *f) {
+    int fw = f->right - f->left, fh = f->bottom - f->top;
+    *x = (*x - f->left) * GAME_W / fw; *y = (*y - f->top) * GAME_H / fh;
+    if (*x < 0) *x = 0; if (*x >= GAME_W) *x = GAME_W - 1;
+    if (*y < 0) *y = 0; if (*y >= GAME_H) *y = GAME_H - 1;
+}
+
+static int is_primary(void *surf) {
+    if (surf == primary) return 1;
+    DWORD caps[4] = { 0 };
+    if (((GetCaps_t)(*(void ***)surf)[14])(surf, caps) >= 0 && (caps[0] & 0x200)) {   // DDSCAPS_PRIMARYSURFACE
+        primary = surf;
+        logf_("superficie primaria trovata");
+        return 1;
+    }
+    return 0;
+}
+static HRESULT blt_scaled(Blt_t o_blt, void *self, RECT *dst, void *src, RECT *sr, DWORD flags, void *fx) {
+    RECT f;
+    if (!src || !fit_rect(&f) || !is_primary(self)) return o_blt(self, dst, src, sr, flags, fx);
+    POINT o = { 0, 0 }; RECT c;
+    ClientToScreen(gwin, &o); GetClientRect(gwin, &c);
+    DWORD bfx[25] = { sizeof bfx };   // DDBLTFX, dwFillColor at offset 0x50: black bars
+    RECT bars[4] = {
+        { 0, 0, c.right, f.top }, { 0, f.bottom, c.right, c.bottom },
+        { 0, f.top, f.left, f.bottom }, { f.right, f.top, c.right, f.bottom } };
+    for (int i = 0; i < 4; i++) {
+        RECT r = bars[i];
+        if (r.right <= r.left || r.bottom <= r.top) continue;
+        OffsetRect(&r, o.x, o.y);
+        o_blt(self, &r, 0, 0, 0x400 | 0x1000000, bfx);   // DDBLT_COLORFILL | DDBLT_WAIT
+    }
+    // always the whole frame: the game may send only its dirty rectangles
+    static RECT last;
+    if (memcmp(&last, &f, sizeof f)) { last = f; logf_("immagine scalata a %ldx%ld", f.right - f.left, f.bottom - f.top); }
+    RECT d = f, s = { 0, 0, GAME_W, GAME_H };
+    OffsetRect(&d, o.x, o.y);
+    return o_blt(self, &d, src, &s, flags, fx);
+}
+static HRESULT __stdcall h_blt1(void *self, RECT *d, void *src, RECT *sr, DWORD fl, void *fx) { return blt_scaled(o_blt_v[0], self, d, src, sr, fl, fx); }
+static HRESULT __stdcall h_blt7(void *self, RECT *d, void *src, RECT *sr, DWORD fl, void *fx) { return blt_scaled(o_blt_v[1], self, d, src, sr, fl, fx); }
+// The surface method table is shared by all IDirectDrawSurface7 objects of ddraw.dll: get it from a
+// throwaway surface of our own (the game created its DirectDraw before this dll was loaded).
+static int hook_surface_blt(void) {
+    static const GUID iid_dd7 = { 0x15e65ec0, 0x3b9c, 0x11d2, { 0xb9, 0x2f, 0x00, 0x60, 0x97, 0x97, 0xea, 0x5b } };
+    static void *const fns[2] = { (void *)h_blt1, (void *)h_blt7 };
+    HMODULE m = LoadLibraryA("ddraw.dll");
+    if (!m) return 0;
+    DDCreateEx_t create_ex = (DDCreateEx_t)GetProcAddress(m, "DirectDrawCreateEx");
+    HRESULT (WINAPI *create)(void *, void **, void *) = (void *)GetProcAddress(m, "DirectDrawCreate");
+    int ok = 0;
+    for (int v = 0; v < 2; v++) {
+        void *dd = 0, *surf = 0;
+        if (v == 0 ? (!create || create(0, &dd, 0) < 0) : (!create_ex || create_ex(0, &dd, &iid_dd7, 0) < 0)) continue;
+        if (!dd) continue;
+        void **ddv = *(void ***)dd;
+        ((HRESULT (__stdcall *)(void *, HWND, DWORD))ddv[20])(dd, 0, 8);             // SetCooperativeLevel(NORMAL)
+        DWORD desc[31] = { v == 0 ? 108 : 124, 1 | 2 | 4, 8, 8 };                     // DDSURFACEDESC(2): caps, height, width
+        desc[0x68 / 4] = 0x40 | 0x800;                                                 // OFFSCREENPLAIN | SYSTEMMEMORY
+        if (((HRESULT (__stdcall *)(void *, void *, void **, void *))ddv[6])(dd, desc, &surf, 0) >= 0 && surf) {
+            void *ob = swap_ptr(&(*(void ***)surf)[5], fns[v]);                        // Blt
+            if (ob != fns[v]) o_blt_v[v] = ob;
+            ok |= o_blt_v[v] != 0;
+            ((ULONG (__stdcall *)(void *))(*(void ***)surf)[2])(surf);                 // Release
+        }
+        ((ULONG (__stdcall *)(void *))ddv[2])(dd);
+    }
+    logf_("Blt di DirectDraw agganciato (v1 %s, v7 %s)", o_blt_v[0] ? "si" : "no", o_blt_v[1] ? "si" : "no");
+    return ok;
+}
+static BOOL WINAPI h_screen_to_client(HWND h, POINT *pt) {
+    BOOL r = o_screen_to_client(h, pt); RECT f;
+    if (r && pt && h == gwin && fit_rect(&f)) { int x = pt->x, y = pt->y; to_game(&x, &y, &f); pt->x = x; pt->y = y; }
+    return r;
+}
+static LRESULT CALLBACK h_wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+    RECT f;
+    if (m >= WM_MOUSEMOVE && m <= WM_MBUTTONDBLCLK && fit_rect(&f)) {
+        int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
+        to_game(&x, &y, &f);
+        lp = MAKELPARAM(x, y);
+    } else if (m == WM_GETMINMAXINFO) {
+        RECT r = { 0, 0, GAME_W / 2, GAME_H / 2 };
+        AdjustWindowRectEx(&r, GetWindowLongA(h, GWL_STYLE), FALSE, GetWindowLongA(h, GWL_EXSTYLE));
+        ((MINMAXINFO *)lp)->ptMinTrackSize.x = r.right - r.left;
+        ((MINMAXINFO *)lp)->ptMinTrackSize.y = r.bottom - r.top;
+    }
+    return IsWindowUnicode(h) ? CallWindowProcW(o_wndproc, h, m, wp, lp) : CallWindowProcA(o_wndproc, h, m, wp, lp);
+}
+static DWORD WINAPI window_thread(LPVOID unused) {   // makes the game window resizable once it's there
+    if (!hook_surface_blt()) { logf_("finestra ridimensionabile: DirectDraw non agganciato"); return 0; }
+    for (;;) {
+        Sleep(500);
+        HWND h = 0; EnumWindows(find_win, (LPARAM)&h);
+        if (!h || h == gwin) continue;
+        LONG st = GetWindowLongA(h, GWL_STYLE);
+        if (!(st & WS_CAPTION)) continue;        // fullscreen: nothing to do (checked again later)
+        WNDPROC cur = (WNDPROC)(IsWindowUnicode(h) ? GetWindowLongPtrW(h, GWLP_WNDPROC) : GetWindowLongPtrA(h, GWLP_WNDPROC));
+        if (cur != h_wndproc) {
+            o_wndproc = cur;
+            if (IsWindowUnicode(h)) SetWindowLongPtrW(h, GWLP_WNDPROC, (LONG_PTR)h_wndproc);
+            else SetWindowLongPtrA(h, GWLP_WNDPROC, (LONG_PTR)h_wndproc);
+        }
+        gwin = h;
+        if (!(st & WS_THICKFRAME)) {   // add a sizing border and maximize, keeping the 800x600 client area
+            st |= WS_THICKFRAME | WS_MAXIMIZEBOX;
+            SetWindowLongA(h, GWL_STYLE, st);
+            RECT r = { 0, 0, GAME_W, GAME_H };
+            AdjustWindowRectEx(&r, st, FALSE, GetWindowLongA(h, GWL_EXSTYLE));
+            SetWindowPos(h, 0, 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOMOVE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOACTIVATE);
+        }
+        logf_("finestra ridimensionabile attiva");
+    }
+}
+static void scaling_init(void) {
+    void **sc = iat_slot("USER32.dll", "ScreenToClient");
+    if (sc) o_screen_to_client = swap_ptr(sc, h_screen_to_client);
+    CloseHandle(CreateThread(0, 0, window_thread, 0, 0, 0));
+}
+
 BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID r) {
     if (reason != DLL_PROCESS_ATTACH) return TRUE;
     char exe[MAX_PATH], hex[65] = "";
@@ -882,6 +1052,7 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID r) {
         logf_("Duello, Sfide, livelli e personaggi sbloccati");
     }
     o_set_music_tempo = hook(game->set_music_tempo, h_set_music_tempo, 6);
+    if (GetPrivateProfileIntA("online", "finestra_scalabile", 1, ".\\peggle-online.ini")) scaling_init();
     if (!enabled) return TRUE;
     InitializeCriticalSection(&tlock);
     InitializeCriticalSection(&qlock);
