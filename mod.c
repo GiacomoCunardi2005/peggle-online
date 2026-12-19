@@ -1020,8 +1020,15 @@ static DWORD WINAPI window_thread(LPVOID unused) {   // makes the game window re
                 int cw = (int)(GAME_W * k), ch = (int)(GAME_H * k);
                 if (cw > GAME_W) {
                     int ww = cw + bw, wh = ch + bh;
-                    SetWindowPos(h, 0, mi.rcWork.left + (mi.rcWork.right - mi.rcWork.left - ww) / 2,
-                                 mi.rcWork.top + (mi.rcWork.bottom - mi.rcWork.top - wh) / 2, ww, wh, SWP_NOZORDER | SWP_NOACTIVATE);
+                    int x = mi.rcWork.left + (mi.rcWork.right - mi.rcWork.left - ww) / 2;
+                    int y = mi.rcWork.top + (mi.rcWork.bottom - mi.rcWork.top - wh) / 2;
+                    // GNOME (mutter) can drop a resize sent right after the style change: wait, then ask
+                    // again through a different size so Wine sends the request once more
+                    Sleep(1000);
+                    SetWindowPos(h, 0, x, y, ww, wh, SWP_NOZORDER | SWP_NOACTIVATE);
+                    Sleep(1500);
+                    SetWindowPos(h, 0, x, y, ww - 1, wh - 1, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE);
+                    SetWindowPos(h, 0, x, y, ww, wh, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE);
                     logf_("finestra ingrandita a %dx%d", cw, ch);
                 }
             }
