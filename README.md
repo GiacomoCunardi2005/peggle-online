@@ -9,22 +9,14 @@ To connect you only share a **4-digit code**. No router ports to open, no accoun
 
 ## 1. Install (once, both players)
 
-**Windows:** download [Install-Peggle-Online.cmd](https://github.com/GiacomoCunardi2005/peggle-online/releases/latest/download/Install-Peggle-Online.cmd)
-and double-click it. If Windows says "protected your PC", click *More info* → *Run anyway*
-(the file is a 3-line script that runs [install.ps1](install.ps1) – read it first if you like).
+| Game | Windows (download and double-click) | Linux (Steam + Proton, paste in a terminal) |
+|---|---|---|
+| Peggle Deluxe | [Install-Peggle-Online.cmd](https://github.com/GiacomoCunardi2005/peggle-online/releases/latest/download/Install-Peggle-Online.cmd) | `curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.1/install.sh \| bash` |
+| Peggle Nights | [Install-Peggle-Nights-Online.cmd](https://github.com/GiacomoCunardi2005/peggle-online/releases/latest/download/Install-Peggle-Nights-Online.cmd) | `curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.1/install.sh \| PEGGLE_GAME=nights bash` |
+| Peggle Extreme | [Install-Peggle-Extreme-Online.cmd](https://github.com/GiacomoCunardi2005/peggle-online/releases/latest/download/Install-Peggle-Extreme-Online.cmd) | `curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.1/install.sh \| PEGGLE_GAME=extreme bash` |
 
-**Linux** (Steam + Proton), paste in a terminal:
-```bash
-curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.1/install.sh | bash
-```
-
-**Peggle Nights:** on Windows use [Install-Peggle-Nights-Online.cmd](https://github.com/GiacomoCunardi2005/peggle-online/releases/latest/download/Install-Peggle-Nights-Online.cmd)
-instead; on Linux:
-```bash
-curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.1/install.sh | PEGGLE_GAME=nights bash
-```
-**Peggle Extreme:** [Install-Peggle-Extreme-Online.cmd](https://github.com/GiacomoCunardi2005/peggle-online/releases/latest/download/Install-Peggle-Extreme-Online.cmd)
-on Windows, `PEGGLE_GAME=extreme` instead of `nights` on Linux.
+On Windows, if it says "protected your PC", click *More info* → *Run anyway* (each `.cmd` is a 3-line
+script that runs [install.ps1](install.ps1) – read it first if you like).
 
 Both players must play the same game (Deluxe with Deluxe, Nights with Nights, Extreme with Extreme).
 
