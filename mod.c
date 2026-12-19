@@ -157,6 +157,8 @@ static CRITICAL_SECTION slock;            // sock, sid, connected, out queue
 static SOCKET sock = INVALID_SOCKET;
 static volatile u32 sid;
 static volatile int connected;
+#define PREP_ESTIMATE 220                    // seconds a new tunnel usually needs to be reachable (indicative)
+static volatile DWORD prep_start;            // host: tunnel started and not yet published (0 = not preparing)
 static volatile int lost;                 // the friend was here and the link dropped: Duel paused
 static volatile LONG sessions;            // session threads alive (host), capped
 static int auth_fail, host_locked;
@@ -393,6 +395,7 @@ static DWORD WINAPI host_tunnel_thread(LPVOID unused) {
     snprintf(args, sizeof args, "tunnel --no-autoupdate --url tcp://localhost:%d", port);
     for (;;) {
         tunnel_host[0] = 0; published = 0; publish_err = 0;
+        if (code[0]) prep_start = GetTickCount() | 1;
         HANDLE cf = cf_spawn(args);
         for (int i = 0; cf && i < 90 && !tunnel_host[0] && WaitForSingleObject(cf, 1000) == WAIT_TIMEOUT; i++) {
             FILE *f = fopen("cloudflared.log", "rb"); if (!f) continue;
@@ -400,6 +403,7 @@ static DWORD WINAPI host_tunnel_thread(LPVOID unused) {
             find_tunnel(buf, tunnel_host, sizeof tunnel_host);
         }
         if (!tunnel_host[0]) {
+            prep_start = 0;
             cf_err = cf ? "ERRORE: tunnel Cloudflare non partito (internet?), riprovo..."
                         : "ERRORE: cloudflared.exe non parte (antivirus? reinstalla), riprovo...";
             host_waiting();
@@ -451,6 +455,7 @@ static DWORD WINAPI host_tunnel_thread(LPVOID unused) {
             if (publish_err || !published) {
                 publish_err = 0;
                 published = 1;
+                prep_start = 0;
                 logf_("pubblicato indirizzo per il codice %s", code);
                 if (!connected && !lost) host_waiting();
             }
@@ -796,7 +801,12 @@ static int status_timer;
 static void show_title(void) {
     char t[240];
     EnterCriticalSection(&tlock);
-    if (status_timer) {
+    DWORD ps = prep_start;
+    if (ps && !connected) {   // indicative countdown until the code works
+        long left = PREP_ESTIMATE - (long)((GetTickCount() - ps) / 1000);
+        if (left > 0) snprintf(t, sizeof t, "%s - pronto tra circa %ld:%02ld", status, left / 60, left % 60);
+        else snprintf(t, sizeof t, "%s - quasi pronto...", status);
+    } else if (status_timer) {
         DWORD sec = (GetTickCount() - status_since) / 1000;
         snprintf(t, sizeof t, "%s - %lu:%02lu", status, (unsigned long)(sec / 60), (unsigned long)(sec % 60));
     } else snprintf(t, sizeof t, "%s", status);
