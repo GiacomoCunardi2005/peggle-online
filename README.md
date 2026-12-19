@@ -16,7 +16,10 @@ To connect you only share a **4-digit code**. No router ports to open, no accoun
 | Peggle Extreme | [Install-Peggle-Extreme-Online.cmd](https://github.com/GiacomoCunardi2005/peggle-online/releases/latest/download/Install-Peggle-Extreme-Online.cmd) | `curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.3/install.sh \| PEGGLE_GAME=extreme bash` |
 
 On Windows, if it says "protected your PC", click *More info* → *Run anyway* (each `.cmd` is a 3-line
-script that runs [install.ps1](install.ps1) – read it first if you like).
+script that runs [install.ps1](install.ps1) – read it first if you like). On Linux the installer needs
+`curl`, `tar`/`xz` and `python3`, already there on SteamOS and common distributions.
+Every download shows a progress bar; the whole install takes a couple of minutes, mostly to download
+the compiler.
 
 Both players must play the same game (Deluxe with Deluxe, Nights with Nights, Extreme with Extreme).
 
@@ -47,12 +50,13 @@ If the connection drops the game **pauses** (even the ball in flight stops) and 
 on both PCs and play resumes from the same point. If the shooter closes the game, that shot is
 cancelled and the turn restarts. If the host reopens the game, they get the same code back for 3 hours.
 
-To play alone there is the **Play solo** button. The mod makes all levels and all ten characters
-selectable from the start. To use the original progression locks, set `unlock=0` in the
-`[online]` section of `peggle-online.ini` (older versions called it `sblocca`).
+To play alone there is the **Play solo** button. The mod opens Duel mode from the start in every
+game; in Peggle Deluxe and Peggle Extreme it also makes all levels and characters selectable. To use
+the original progression locks, set `unlock=0` in the `[online]` section of `peggle-online.ini`
+(older versions called it `sblocca`).
 
-**Removing the mod:** Steam → Peggle → Properties → Installed Files → *Verify integrity of game files*,
-then delete `ddraw.dll` from the game folder.
+**Removing the mod:** Steam → your Peggle game → Properties → Installed Files → *Verify integrity of
+game files*; on Peggle Deluxe also delete `ddraw.dll` from the game folder.
 
 ## How it works
 - The host opens a free Cloudflare tunnel (`cloudflared.exe`, started and stopped with the game):
@@ -82,7 +86,7 @@ On Linux, inside Steam, the launcher makes the game use ALSA audio instead of Pu
 PulseAudio, Proton hung for about a minute at start-up ("not responding"). Sound still goes through PipeWire.
 
 If the code doesn't work, check whether the host's window title says **READY**.
-To find the logs on both PCs, open **Steam → Peggle Deluxe → Properties → Installed Files →
+To find the logs on both PCs, open **Steam → your Peggle game → Properties → Installed Files →
 Browse**. `peggle-online.log` shows start-up and connection, `cloudflared.log` shows the tunnel.
 
 ## Safety & transparency
@@ -91,7 +95,7 @@ Browse**. `peggle-online.log` shows start-up and connection, `cloudflared.log` s
 folder: `bass.dll` (a proxy that forwards to the original, kept as `bass_orig.dll`, and hooks the
 game in memory), `Peggle.exe` / `PeggleNights.exe` / `PeggleExtreme.exe` (the launcher window), `PeggleGame.exe` (the real game,
 extracted from your own copy), `cloudflared.exe`, and on Deluxe the cnc-ddraw files. Outside that folder it only sets a few
-per-user display/audio values (Steam's Peggle key; Wine overrides under Proton), and puts the display
+per-user display/audio values (the game's own Steam registry key; Wine overrides under Proton), and puts the display
 ones back when the game exits.
 
 **What goes over the network.**
@@ -104,7 +108,7 @@ ones back when the game exits.
 **Risks to know about.**
 - The code has only 10,000 values: play with people you know and don't reuse the code.
 - Both players must run the same mod version; the game refuses to connect otherwise.
-- Antivirus software may flag `bass.dll`/`Peggle.exe` (a DLL proxy with in-memory hooks looks
+- Antivirus software may flag `bass.dll` or the launcher (a DLL proxy with in-memory hooks looks
   like a game cheat to heuristics) or `cloudflared.exe` (a legitimate tunnelling tool).
 - Needs Windows 10 or newer (or Linux with Proton): the mod uses the Universal C Runtime.
 - It's an unofficial game mod: if you wouldn't run one on a PC, don't install it there.
