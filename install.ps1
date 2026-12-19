@@ -1,12 +1,13 @@
 # Peggle Online - installs the mod on Windows (Steam).
 # Usage: double-click Install-Peggle-Deluxe-Online.cmd (Nights / Extreme: Install-Peggle-Nights-Online.cmd / Install-Peggle-Extreme-Online.cmd), or in PowerShell:
-#   irm https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.2/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.3/install.ps1 | iex
 # The mod is compiled here from its public source (the files of this tag), with the Zig compiler
 # downloaded from ziglang.org. Zig, cnc-ddraw and cloudflared come from their official releases and
 # are checked against the SHA-256 below before anything runs; no game file is touched before that.
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-$tag  = 'v4.2'
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+$tag  = 'v4.3'
 $src  = "https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/$tag"
 $zigVer = '0.17.1'
 $zigUrl = "https://ziglang.org/download/$zigVer/zig-x86_64-windows-$zigVer.zip"
@@ -74,9 +75,28 @@ else { Fail "Original bass.dll not found. Verify the game files in Steam and try
 $tmp = Join-Path $dir (".peggle-online-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Path $tmp | Out-Null
 try {
+  function Get-File($url, $out) {   # download with a progress bar: [#######-------]  45%  45.1 / 100.3 MB
+    $req = [Net.HttpWebRequest]::Create($url); $req.UserAgent = 'peggle-online-installer'
+    $resp = $req.GetResponse(); $total = $resp.ContentLength
+    $in = $resp.GetResponseStream(); $fs = [IO.File]::Create($out)
+    try {
+      $buf = New-Object byte[] 262144; $done = 0; $last = [DateTime]::MinValue
+      while (($n = $in.Read($buf, 0, $buf.Length)) -gt 0) {
+        $fs.Write($buf, 0, $n); $done += $n
+        if (([DateTime]::Now - $last).TotalMilliseconds -ge 200) {
+          $last = [DateTime]::Now
+          if ($total -gt 0) {
+            $p = [int](100 * $done / $total); $w = [int](30 * $done / $total)
+            Write-Host -NoNewline ("`r  [" + ('#' * $w) + ('-' * (30 - $w)) + "] {0,3}%  {1:N1} / {2:N1} MB" -f $p, ($done / 1MB), ($total / 1MB))
+          } else { Write-Host -NoNewline ("`r  {0:N1} MB" -f ($done / 1MB)) }
+        }
+      }
+      if ($total -gt 0) { Write-Host ("`r  [" + ('#' * 30) + "] 100%  {0:N1} / {0:N1} MB" -f ($total / 1MB)) } else { Write-Host "" }
+    } finally { $fs.Dispose(); $in.Dispose(); $resp.Dispose() }
+  }
   function Get-Checked($url, $name, $sha) {   # $name here is the file name
     Write-Host "Downloading $name..."
-    try { Invoke-WebRequest $url -OutFile (Join-Path $tmp $name) -UseBasicParsing } catch { Fail "download of $name failed (connection?)" }
+    try { Get-File $url (Join-Path $tmp $name) } catch { Fail "download of $name failed (connection?)" }
     if ((Sha (Join-Path $tmp $name)) -ne $sha) { Fail "downloaded $name is not the expected file" }
   }
   $b = [IO.File]::ReadAllBytes((Join-Path $dir $gameExe))

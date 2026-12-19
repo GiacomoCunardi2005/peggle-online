@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Peggle Online - installs the mod on Linux (Steam + Proton).
-# Usage: curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.2/install.sh | PEGGLE_GAME=deluxe bash
-# Peggle Nights / Extreme (PEGGLE_GAME=extreme): curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.2/install.sh | PEGGLE_GAME=nights bash
+# Usage: curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.3/install.sh | PEGGLE_GAME=deluxe bash
+# Peggle Nights / Extreme (PEGGLE_GAME=extreme): curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.3/install.sh | PEGGLE_GAME=nights bash
 # The mod is compiled here from its public source (the files of this tag), with the Zig compiler
 # downloaded from ziglang.org. Zig, cnc-ddraw and cloudflared come from their official releases and
 # are checked against the SHA-256 below before anything runs; no game file is touched before that.
 set -euo pipefail
-TAG=v4.2
+TAG=v4.3
 SRC=${SRC:-https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/$TAG}
 ZIG_VER=0.17.1
 SHA_ZIG_X64=3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a     # zig-x86_64-linux-0.17.1.tar.xz
@@ -74,7 +74,7 @@ else fail "Original bass.dll not found. Verify the game files in Steam and try a
 T=$(mktemp -d "$G/.peggle-online-XXXXXX"); trap 'rm -rf "$T"' EXIT
 get() {   # url file sha
   echo "Downloading $2..."
-  if ! curl -fsSL --retry 3 "$1" -o "$T/$2"; then fail "download of $2 failed (connection?)"; fi
+  if ! curl -fL --progress-bar --retry 3 "$1" -o "$T/$2"; then fail "download of $2 failed (connection?)"; fi
   if [ "$(sha "$T/$2")" != "$3" ]; then fail "downloaded $2 is not the expected file"; fi
 }
 if [ -z "$EXPECTED_GAME" ]; then   # the real game is the second executable inside Steam's (or the whole file, without DRM)
