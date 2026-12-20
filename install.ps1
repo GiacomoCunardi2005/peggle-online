@@ -1,6 +1,6 @@
 # Peggle Online - installs the mod on Windows (Steam).
 # Usage: double-click Install-Peggle-Deluxe-Online.cmd (Nights / Extreme: Install-Peggle-Nights-Online.cmd / Install-Peggle-Extreme-Online.cmd), or in PowerShell:
-#   irm https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.4/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.5/install.ps1 | iex
 # The mod is compiled here from its public source (the files of this tag), with the Zig compiler
 # downloaded from ziglang.org. Zig, cnc-ddraw and cloudflared come from their official releases and
 # are checked against the SHA-256 below before anything runs; no game file is touched before that.
@@ -17,7 +17,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 # Release this installer belongs to: the source compiled is the one of the same tag.
-$tag  = 'v4.4'
+$tag  = 'v4.5'
 $src  = "https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/$tag"
 $zigVer = '0.17.1'
 $zigUrl = "https://ziglang.org/download/$zigVer/zig-x86_64-windows-$zigVer.zip"

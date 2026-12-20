@@ -11,9 +11,9 @@ To connect you only share a **4-digit code**. No router ports to open, no accoun
 
 | Game | Windows (download and double-click) | Linux (Steam + Proton, paste in a terminal) |
 |---|---|---|
-| Peggle Deluxe | [Install-Peggle-Deluxe-Online.cmd](https://github.com/GiacomoCunardi2005/peggle-online/releases/latest/download/Install-Peggle-Deluxe-Online.cmd) | `curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.4/install.sh \| PEGGLE_GAME=deluxe bash` |
-| Peggle Nights | [Install-Peggle-Nights-Online.cmd](https://github.com/GiacomoCunardi2005/peggle-online/releases/latest/download/Install-Peggle-Nights-Online.cmd) | `curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.4/install.sh \| PEGGLE_GAME=nights bash` |
-| Peggle Extreme | [Install-Peggle-Extreme-Online.cmd](https://github.com/GiacomoCunardi2005/peggle-online/releases/latest/download/Install-Peggle-Extreme-Online.cmd) | `curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.4/install.sh \| PEGGLE_GAME=extreme bash` |
+| Peggle Deluxe | [Install-Peggle-Deluxe-Online.cmd](https://github.com/GiacomoCunardi2005/peggle-online/releases/latest/download/Install-Peggle-Deluxe-Online.cmd) | `curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.5/install.sh \| PEGGLE_GAME=deluxe bash` |
+| Peggle Nights | [Install-Peggle-Nights-Online.cmd](https://github.com/GiacomoCunardi2005/peggle-online/releases/latest/download/Install-Peggle-Nights-Online.cmd) | `curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.5/install.sh \| PEGGLE_GAME=nights bash` |
+| Peggle Extreme | [Install-Peggle-Extreme-Online.cmd](https://github.com/GiacomoCunardi2005/peggle-online/releases/latest/download/Install-Peggle-Extreme-Online.cmd) | `curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.5/install.sh \| PEGGLE_GAME=extreme bash` |
 
 On Windows, if it says "protected your PC", click *More info* → *Run anyway* (each `.cmd` is a 3-line
 script that runs [install.ps1](install.ps1) – read it first if you like). On Linux the installer needs
