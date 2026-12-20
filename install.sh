@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Peggle Online - installs the mod on Linux (Steam + Proton).
-# Usage: curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.3/install.sh | PEGGLE_GAME=deluxe bash
-# Peggle Nights / Extreme (PEGGLE_GAME=extreme): curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.3/install.sh | PEGGLE_GAME=nights bash
+# Usage: curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.4/install.sh | PEGGLE_GAME=deluxe bash
+# Peggle Nights / Extreme (PEGGLE_GAME=extreme): curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.4/install.sh | PEGGLE_GAME=nights bash
 # The mod is compiled here from its public source (the files of this tag), with the Zig compiler
 # downloaded from ziglang.org. Zig, cnc-ddraw and cloudflared come from their official releases and
 # are checked against the SHA-256 below before anything runs; no game file is touched before that.
@@ -17,7 +17,7 @@
 # -e stop at the first failing command, -u unset variables are errors, -o pipefail a pipe fails if any part fails
 set -euo pipefail
 # Release this installer belongs to: the source compiled is the one of the same tag.
-TAG=v4.3
+TAG=v4.4
 SRC=${SRC:-https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/$TAG}
 ZIG_VER=0.17.1
 SHA_ZIG_X64=3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a     # zig-x86_64-linux-0.17.1.tar.xz
@@ -144,7 +144,7 @@ echo "Compiling the mod (about a minute)..."
 ) || fail "compiling the mod failed"
 echo "  bass.dll SHA-256 $(sha "$T/bass.dll")"
 echo "  launcher SHA-256 $(sha "$T/PeggleLauncher.exe")"
-if [ "$EXE" = Peggle.exe ]; then   # FSR upscaling (cnc-ddraw): only tested with Peggle Deluxe so far
+if [ "${PEGGLE_UPSCALING:-1}" != 0 ]; then   # FSR upscaling (cnc-ddraw), every game; PEGGLE_UPSCALING=0 skips it
   get "$CNC" cnc-ddraw.zip "$SHA_CNC"
   python3 - "$T" <<'PY' || fail "could not unpack cnc-ddraw.zip"
 import sys, zipfile, os
@@ -174,8 +174,7 @@ if [ -f "$T/cloudflared.exe" ]; then mv -f "$T/cloudflared.exe" cloudflared.exe;
 mv -f "$T/PeggleLauncher.exe" "$EXE"       # last: Steam only starts the launcher window if everything is in place
 # Default settings for a first install (an existing peggle-online.ini is kept as it is).
 if [ ! -f peggle-online.ini ]; then
-  if [ "$EXE" = Peggle.exe ]; then printf '[online]\nunlock=1\n' > peggle-online.ini
-  else printf '[online]\nunlock=1\nresizable_window=0\n' > peggle-online.ini; fi
+  printf '[online]\nunlock=1\n' > peggle-online.ini
 fi
 
 echo

@@ -11,9 +11,9 @@ To connect you only share a **4-digit code**. No router ports to open, no accoun
 
 | Game | Windows (download and double-click) | Linux (Steam + Proton, paste in a terminal) |
 |---|---|---|
-| Peggle Deluxe | [Install-Peggle-Deluxe-Online.cmd](https://github.com/GiacomoCunardi2005/peggle-online/releases/latest/download/Install-Peggle-Deluxe-Online.cmd) | `curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.3/install.sh \| PEGGLE_GAME=deluxe bash` |
-| Peggle Nights | [Install-Peggle-Nights-Online.cmd](https://github.com/GiacomoCunardi2005/peggle-online/releases/latest/download/Install-Peggle-Nights-Online.cmd) | `curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.3/install.sh \| PEGGLE_GAME=nights bash` |
-| Peggle Extreme | [Install-Peggle-Extreme-Online.cmd](https://github.com/GiacomoCunardi2005/peggle-online/releases/latest/download/Install-Peggle-Extreme-Online.cmd) | `curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.3/install.sh \| PEGGLE_GAME=extreme bash` |
+| Peggle Deluxe | [Install-Peggle-Deluxe-Online.cmd](https://github.com/GiacomoCunardi2005/peggle-online/releases/latest/download/Install-Peggle-Deluxe-Online.cmd) | `curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.4/install.sh \| PEGGLE_GAME=deluxe bash` |
+| Peggle Nights | [Install-Peggle-Nights-Online.cmd](https://github.com/GiacomoCunardi2005/peggle-online/releases/latest/download/Install-Peggle-Nights-Online.cmd) | `curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.4/install.sh \| PEGGLE_GAME=nights bash` |
+| Peggle Extreme | [Install-Peggle-Extreme-Online.cmd](https://github.com/GiacomoCunardi2005/peggle-online/releases/latest/download/Install-Peggle-Extreme-Online.cmd) | `curl -fsSL https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.4/install.sh \| PEGGLE_GAME=extreme bash` |
 
 On Windows, if it says "protected your PC", click *More info* → *Run anyway* (each `.cmd` is a 3-line
 script that runs [install.ps1](install.ps1) – read it first if you like). On Linux the installer needs
@@ -39,7 +39,7 @@ In the online Duel each player moves only on their own turn; until the friend is
 neither can shoot. When playing online the game runs in a window so the title bar can show
 the status.
 
-**FSR upscaling** (since v4.0, Peggle Deluxe only for now): the game opens in a large, resizable window (the biggest 4:3
+**FSR upscaling** (since v4.0; Peggle Nights and Extreme since v4.4): the game opens in a large, resizable window (the biggest 4:3
 size that fits your screen, e.g. 1600x1200 on 1440p), upscaled on the GPU with AMD FSR through
 [cnc-ddraw](https://github.com/FunkyFr3sh/cnc-ddraw) (MIT), as smooth as the original. It also applies
 when playing solo; the game's "3D acceleration" setting is turned off only while it is running.
@@ -50,13 +50,14 @@ If the connection drops the game **pauses** (even the ball in flight stops) and 
 on both PCs and play resumes from the same point. If the shooter closes the game, that shot is
 cancelled and the turn restarts. If the host reopens the game, they get the same code back for 3 hours.
 
-To play alone there is the **Play solo** button. The mod opens Duel mode from the start in every
-game; in Peggle Deluxe and Peggle Extreme it also makes all levels and characters selectable. To use
+To play alone there is the **Play solo** button. In every game the mod opens Duel mode, all levels
+and the Challenges from the start, and makes all the characters selectable (Peggle Extreme only has
+Bjorn). To use
 the original progression locks, set `unlock=0` in the `[online]` section of `peggle-online.ini`
 (older versions called it `sblocca`).
 
 **Removing the mod:** Steam → your Peggle game → Properties → Installed Files → *Verify integrity of
-game files*; on Peggle Deluxe also delete `ddraw.dll` from the game folder.
+game files*, then delete `ddraw.dll` from the game folder.
 
 ## How it works
 - The host opens a free Cloudflare tunnel (`cloudflared.exe`, started and stopped with the game):
@@ -94,7 +95,7 @@ Browse**. `peggle-online.log` shows start-up and connection, `cloudflared.log` s
 **What it changes.** The installer backs up the original files, then puts these in your Peggle
 folder: `bass.dll` (a proxy that forwards to the original, kept as `bass_orig.dll`, and hooks the
 game in memory), `Peggle.exe` / `PeggleNights.exe` / `PeggleExtreme.exe` (the launcher window), `PeggleGame.exe` (the real game,
-extracted from your own copy), `cloudflared.exe`, and on Deluxe the cnc-ddraw files. Outside that folder it only sets a few
+extracted from your own copy), `cloudflared.exe`, and the cnc-ddraw files (`ddraw.dll`, `Shaders/`). Outside that folder it only sets a few
 per-user display/audio values (the game's own Steam registry key; Wine overrides under Proton), and puts the display
 ones back when the game exits.
 

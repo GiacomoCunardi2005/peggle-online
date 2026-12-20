@@ -76,6 +76,9 @@ typedef struct {
     // Peggle Nights is built with LTCG (this in EAX/EBX, own conventions): non-zero = use the register-convention
     // path, and this is the Board vtable (Update and the mouse methods are hooked there).
     u32 board_vtbl;
+    // Unlock patches of other shapes than the Deluxe ones above (address, length, new bytes), applied
+    // together with them when unlock=1. Unused entries have at = 0.
+    struct { u32 at; u8 n, b[6]; } extra[6];
 } GameLayout;
 
 // The tables themselves. Deluxe 1.01 / 1.0.2 come from studying the Steam binaries (with the community
@@ -117,11 +120,21 @@ static const GameLayout layouts[] = {
         .get_syncpoint = 0x00405d00, .set_syncpoint = 0x00405db0, .set_gun_angle = 0x00468d00,
         .app_board = 0x864, .board_logic = 0x720, .l_isduel = 0x1a8, .l_player = 0x1ac, .l_angle = 0x0ec,
         .duel_lock = 0x004c1f51,           // jge after "stage reached >= 1": always open the Duel
+        .audio_backend = 0x006cc0cc, .set_music_tempo = 0x005e5df0,   // same tempo function as Deluxe's
         .board_vtbl = 0x006864a4,
+        .extra = {
+            { 0x004ba48b, 3, { 0xB1, 0x01, 0x90 } },   // level screen: "level's stage < stage reached" -> always true
+            { 0x004ba4cd, 5, { 0xB0, 0x01, 0x83, 0xC4, 0x04 } },   // ...and "level completed in Adventure": call -> al=1, drop its arg
+            { 0x004c2094, 1, { 0xEB } },               // Challenge locked while stage reached < 3 -> never
+            { 0x004aabb7, 1, { 0xEB } },               // character dialog: unlocked masters = stage + 1 -> keep all 11
+            { 0x004ab7b7, 2, { 0x90, 0x90 } },         // picking a master past stage + 1 -> allowed
+            { 0x0042ed00, 6, { 0xB8, 0x0A, 0x00, 0x00, 0x00, 0xC3 } },   // highest master index (trial: 2) -> 10, all 11
+        },
     },
     // Peggle Extreme (Steam): the Deluxe 1.01 engine. Every address found by matching Deluxe 1.01's code
-    // (relative calls and absolute addresses masked); the patched bytes are checked identical. Extreme has
-    // fewer characters, so the two character-limit patches are left out.
+    // (relative calls and absolute addresses masked); the patched bytes are checked identical. Extreme ships
+    // with Bjorn only (its "highest character" function always returns 0, the other masters' pictures are
+    // not in its data), so the two character-limit patches are left out on purpose.
     [GAME_EXTREME] = {
         .app_ptr = 0x0068b414, .datawriter_vtbl = 0x006116f0,
         .audio_backend = 0x0068b54c, .set_music_tempo = 0x0054a780,
@@ -1096,9 +1109,17 @@ static void *vt_swap(u32 vtbl, int slot, void *fn) {
 // The game window's title is our status line ("Peggle Online (host) - code for your friend: 4821 - READY").
 // status holds the last text; find_win finds this process's visible window.
 static char status[200];
+// EnumWindows callback: keeps in *p this process's largest visible top-level window (the game's). With
+// cnc-ddraw, Peggle Nights also has a tiny visible window with the same title; taking simply the first
+// one found would resize / retitle that one instead.
 static BOOL CALLBACK find_win(HWND h, LPARAM p) {
     DWORD pid; GetWindowThreadProcessId(h, &pid);
-    if (pid == GetCurrentProcessId() && IsWindowVisible(h)) { *(HWND *)p = h; return FALSE; }
+    if (pid != GetCurrentProcessId() || !IsWindowVisible(h)) return TRUE;
+    HWND *best = (HWND *)p; RECT a, b;
+    GetWindowRect(h, &a);
+    if (!*best || (GetWindowRect(*best, &b),
+                   (long long)(a.right - a.left) * (a.bottom - a.top) > (long long)(b.right - b.left) * (b.bottom - b.top)))
+        *best = h;
     return TRUE;
 }
 // The title shows how long the current state has lasted ("... - 1:23"), except once connected.
@@ -1370,17 +1391,45 @@ static int cnc_ddraw(void) {
     return !strstr(p, "\\system32\\") && !strstr(p, "\\syswow64\\");
 }
 // Resizes the window once to the size the launcher wrote in ddraw.ini, centred on the screen.
+// cnc-ddraw hooks the window functions of every module in the process (GetClientRect, SetWindowPos,
+// even GetProcAddress) and answers with the game's 800x600, which also blocks our resize. real_user32()
+// reads the real address straight from user32.dll's export table in memory, which cnc-ddraw doesn't touch.
+static void *real_user32(const char *name) {
+    BYTE *b = (BYTE *)GetModuleHandleA("user32.dll");
+    if (!b) return 0;
+    IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(b + ((IMAGE_DOS_HEADER *)b)->e_lfanew);
+    IMAGE_DATA_DIRECTORY d = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+    if (!d.VirtualAddress) return 0;
+    IMAGE_EXPORT_DIRECTORY *ex = (IMAGE_EXPORT_DIRECTORY *)(b + d.VirtualAddress);
+    DWORD *names = (DWORD *)(b + ex->AddressOfNames), *funcs = (DWORD *)(b + ex->AddressOfFunctions);
+    WORD *ords = (WORD *)(b + ex->AddressOfNameOrdinals);
+    for (DWORD i = 0; i < ex->NumberOfNames; i++)
+        if (!strcmp((char *)b + names[i], name)) {
+            DWORD rva = funcs[ords[i]];
+            if (rva >= d.VirtualAddress && rva < d.VirtualAddress + d.Size) return 0;   // forwarded elsewhere
+            return b + rva;
+        }
+    return 0;
+}
 static DWORD WINAPI cnc_size_thread(LPVOID unused) {
     char v[16]; int cw, ch;
     GetPrivateProfileStringA("ddraw", "width", "0", v, sizeof v, ".\\ddraw.ini"); cw = atoi(v);
     GetPrivateProfileStringA("ddraw", "height", "0", v, sizeof v, ".\\ddraw.ini"); ch = atoi(v);
     if (cw <= GAME_W || ch <= GAME_H) return 0;
-    for (int i = 0; i < 120; i++) {   // up to a minute for the window
-        Sleep(500);
+    // cnc-ddraw normally sizes the window itself from ddraw.ini; some window managers (GNOME/mutter)
+    // drop that resize. So check once a second, with the real (unhooked) functions, and resize whenever
+    // the client area is exactly the game's own 800x600: a size the player chose by hand is never touched.
+    BOOL (WINAPI *get_client)(HWND, RECT *) = real_user32("GetClientRect");
+    BOOL (WINAPI *set_pos)(HWND, HWND, int, int, int, int, UINT) = real_user32("SetWindowPos");
+    if (!get_client) get_client = GetClientRect;
+    if (!set_pos) set_pos = SetWindowPos;
+    int logged = 0;
+    for (;;) {
+        Sleep(1000);
         HWND h = 0; EnumWindows(find_win, (LPARAM)&h);
         if (!h) continue;
-        RECT c; GetClientRect(h, &c);
-        if (c.right == cw && c.bottom == ch) return 0;
+        RECT c; get_client(h, &c);
+        if (c.right != GAME_W || c.bottom != GAME_H) continue;
         Sleep(1000);
         RECT r = { 0, 0, cw, ch };
         AdjustWindowRectEx(&r, GetWindowLongA(h, GWL_STYLE), FALSE, GetWindowLongA(h, GWL_EXSTYLE));
@@ -1388,12 +1437,10 @@ static DWORD WINAPI cnc_size_thread(LPVOID unused) {
         MONITORINFO mi = { sizeof mi };
         GetMonitorInfoA(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mi);
         int x = mi.rcWork.left + (mi.rcWork.right - mi.rcWork.left - ww) / 2, y = mi.rcWork.top + (mi.rcWork.bottom - mi.rcWork.top - wh) / 2;
-        SetWindowPos(h, 0, x, y, ww - 1, wh - 1, SWP_NOZORDER | SWP_NOACTIVATE);
-        SetWindowPos(h, 0, x, y, ww, wh, SWP_NOZORDER | SWP_NOACTIVATE);
-        logf_("cnc-ddraw: window %dx%d", cw, ch);
-        return 0;
+        set_pos(h, 0, x, y, ww - 1, wh - 1, SWP_NOZORDER | SWP_NOACTIVATE);
+        set_pos(h, 0, x, y, ww, wh, SWP_NOZORDER | SWP_NOACTIVATE);
+        if (!logged++) logf_("cnc-ddraw: window %dx%d", cw, ch);
     }
-    return 0;
 }
 // Resizable window: cnc-ddraw if present, otherwise our own Blt / mouse translation.
 static void scaling_init(void) {
@@ -1440,10 +1487,12 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID r) {
         patch(game->character_progress, jump, sizeof jump);
         patch(game->character_limit, last_character, sizeof last_character);
         patch(game->random_character_progress, random_stage, sizeof random_stage);
+        for (int i = 0; i < 6; i++) patch(game->extra[i].at, game->extra[i].b, game->extra[i].n);
         logf_("Duel, Challenges, levels and characters unlocked");
     }
     if (game->set_music_tempo) o_set_music_tempo = hook(game->set_music_tempo, h_set_music_tempo, 6);
-    if (GetPrivateProfileIntA("online", "resizable_window", 1, ".\\peggle-online.ini")) scaling_init();
+    // cnc-ddraw in the folder always gets its window sized; our own scaling can be turned off in the ini
+    if (cnc_ddraw() || GetPrivateProfileIntA("online", "resizable_window", 1, ".\\peggle-online.ini")) scaling_init();
     if (!enabled) return TRUE;
     InitializeCriticalSection(&tlock);
     InitializeCriticalSection(&qlock);

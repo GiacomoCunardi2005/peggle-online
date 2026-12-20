@@ -1,6 +1,6 @@
 # Peggle Online - installs the mod on Windows (Steam).
 # Usage: double-click Install-Peggle-Deluxe-Online.cmd (Nights / Extreme: Install-Peggle-Nights-Online.cmd / Install-Peggle-Extreme-Online.cmd), or in PowerShell:
-#   irm https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.3/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/v4.4/install.ps1 | iex
 # The mod is compiled here from its public source (the files of this tag), with the Zig compiler
 # downloaded from ziglang.org. Zig, cnc-ddraw and cloudflared come from their official releases and
 # are checked against the SHA-256 below before anything runs; no game file is touched before that.
@@ -17,7 +17,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 # Release this installer belongs to: the source compiled is the one of the same tag.
-$tag  = 'v4.3'
+$tag  = 'v4.4'
 $src  = "https://raw.githubusercontent.com/GiacomoCunardi2005/peggle-online/$tag"
 $zigVer = '0.17.1'
 $zigUrl = "https://ziglang.org/download/$zigVer/zig-x86_64-windows-$zigVer.zip"
@@ -160,7 +160,7 @@ try {
   } finally { Pop-Location }
   Write-Host "  bass.dll SHA-256 $(Sha (Join-Path $tmp 'bass.dll'))"
   Write-Host "  launcher SHA-256 $(Sha (Join-Path $tmp 'PeggleLauncher.exe'))"
-  if ($exe -eq 'Peggle.exe') {   # FSR upscaling (cnc-ddraw): only tested with Peggle Deluxe so far
+  if ($env:PEGGLE_UPSCALING -ne '0') {   # FSR upscaling (cnc-ddraw), every game; PEGGLE_UPSCALING=0 skips it
     Get-Checked $cnc "cnc-ddraw.zip" $SHA_CNC
     # take only the three files we need out of cnc-ddraw's release zip
     Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -195,7 +195,7 @@ try {
   Unblock-File "bass.dll", $exe, "PeggleGame.exe", "cloudflared.exe"
   if (Test-Path "ddraw.dll") { Unblock-File "ddraw.dll" }
   if (-not (Test-Path "peggle-online.ini")) {
-    $ini = if ($exe -eq 'Peggle.exe') { "[online]`r`nunlock=1" } else { "[online]`r`nunlock=1`r`nresizable_window=0" }
+    $ini = "[online]`r`nunlock=1"
     $ini | Set-Content -Encoding ASCII "peggle-online.ini"
   }
 } finally {
