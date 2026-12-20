@@ -133,14 +133,39 @@ try {
   if ($expectedGame) { if ((Sha (Join-Path $tmp "PeggleGame.exe")) -ne $expectedGame) { Fail "game extraction failed" } }
   elseif ($g[0] -ne 0x4D -or $g[1] -ne 0x5A) { Fail "game extraction failed" }
   else { Write-Host "  Extracted game: SHA-256 $(Sha (Join-Path $tmp 'PeggleGame.exe'))" }
-  # tar.exe (built into Windows 10 and later) unpacks the 100 MB zip much faster than Expand-Archive.
-  # compiler
-  Get-Checked $zigUrl "zig.zip" $SHA_ZIG
-  Write-Host "Unpacking the compiler..."
-  & tar.exe -xf (Join-Path $tmp "zig.zip") -C $tmp 2>$null
-  if ($LASTEXITCODE -ne 0) { Expand-Archive -LiteralPath (Join-Path $tmp "zig.zip") -DestinationPath $tmp }
-  $zig = Join-Path $tmp "zig-x86_64-windows-$zigVer\zig.exe"
-  if (-not (Test-Path $zig)) { Fail "could not unpack the compiler" }
+  # compiler. In order of preference:
+  #   1. a zig.exe of exactly this version already installed (in PATH): nothing to download;
+  #   2. the official zip downloaded by an earlier install, kept in %LOCALAPPDATA%\peggle-online and
+  #      checked against its SHA-256 again before every use (a changed file is ignored);
+  #   3. a fresh download from ziglang.org, then kept in that folder for the next install.
+  # Another zig version is not used: the build must be the same for everybody.
+  $zig = $null
+  $have = Get-Command zig.exe -ErrorAction SilentlyContinue
+  if ($have -and ((& $have.Source version 2>$null) -eq $zigVer)) {
+    $zig = $have.Source
+    Write-Host "Using the Zig $zigVer already installed: $zig"
+  } else {
+    $zcache = Join-Path $env:LOCALAPPDATA "peggle-online"
+    $zcached = Join-Path $zcache "zig-x86_64-windows-$zigVer.zip"
+    if ((Sha $zcached) -eq $SHA_ZIG) {
+      Write-Host "Using the compiler downloaded earlier ($zcached, SHA-256 checked)"
+      $zzip = $zcached
+    } else {
+      Get-Checked $zigUrl "zig.zip" $SHA_ZIG
+      $zzip = Join-Path $tmp "zig.zip"
+      try {   # keep it for next time (copied under another name first, so a half-copied file is never used)
+        New-Item -ItemType Directory -Force $zcache | Out-Null
+        Copy-Item $zzip "$zcached.part" -Force; Move-Item -Force "$zcached.part" $zcached
+        Write-Host "  (kept in $zcache for the next install)"
+      } catch { }
+    }
+    # tar.exe (built into Windows 10 and later) unpacks the 100 MB zip much faster than Expand-Archive.
+    Write-Host "Unpacking the compiler..."
+    & tar.exe -xf $zzip -C $tmp 2>$null
+    if ($LASTEXITCODE -ne 0) { Expand-Archive -LiteralPath $zzip -DestinationPath $tmp }
+    $zig = Join-Path $tmp "zig-x86_64-windows-$zigVer\zig.exe"
+    if (-not (Test-Path $zig)) { Fail "could not unpack the compiler" }
+  }
   $env:ZIG_GLOBAL_CACHE_DIR = Join-Path $tmp "zig-cache"; $env:ZIG_LOCAL_CACHE_DIR = $env:ZIG_GLOBAL_CACHE_DIR
   # source of this exact tag, and the build
   $s = Join-Path $tmp "src"; New-Item -ItemType Directory -Path $s | Out-Null

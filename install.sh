@@ -114,18 +114,39 @@ tail -c +$((OFF + 1)) "$GAME_EXE" > "$T/PeggleGame.exe"
 if [ -n "$EXPECTED_GAME" ]; then [ "$(sha "$T/PeggleGame.exe")" = "$EXPECTED_GAME" ] || fail "game extraction failed"
 else [ "$(head -c 2 "$T/PeggleGame.exe")" = MZ ] || fail "game extraction failed"
   echo "  Extracted game: SHA-256 $(sha "$T/PeggleGame.exe")"; fi
-# compiler
-case "$(uname -m)" in
-  x86_64) ZARCH=x86_64; SHA_ZIG=$SHA_ZIG_X64 ;;
-  aarch64|arm64) ZARCH=aarch64; SHA_ZIG=$SHA_ZIG_ARM ;;
-  *) fail "no Zig build for $(uname -m)" ;;
-esac
-# The official Zig archive for this CPU, from ziglang.org; Zig's caches stay in the temporary folder.
-ZT=zig-$ZARCH-linux-$ZIG_VER.tar.xz
-get "https://ziglang.org/download/$ZIG_VER/$ZT" "$ZT" "$SHA_ZIG"
-echo "Unpacking the compiler..."
-tar -xJf "$T/$ZT" -C "$T" || fail "could not unpack $ZT"
-ZIG="$T/zig-$ZARCH-linux-$ZIG_VER/zig"
+# compiler. In order of preference:
+#   1. a zig of exactly this version already installed (in PATH): nothing to download;
+#   2. the official archive downloaded by an earlier install, kept in ~/.cache/peggle-online and
+#      checked against its SHA-256 again before every use (a changed file is ignored);
+#   3. a fresh download from ziglang.org, then kept in that cache for the next install.
+# Another zig version is not used: the build must be the same for everybody.
+if command -v zig >/dev/null 2>&1 && [ "$(zig version 2>/dev/null)" = "$ZIG_VER" ]; then
+  ZIG=$(command -v zig)
+  echo "Using the Zig $ZIG_VER already installed: $ZIG"
+else
+  case "$(uname -m)" in
+    x86_64) ZARCH=x86_64; SHA_ZIG=$SHA_ZIG_X64 ;;
+    aarch64|arm64) ZARCH=aarch64; SHA_ZIG=$SHA_ZIG_ARM ;;
+    *) fail "no Zig build for $(uname -m)" ;;
+  esac
+  ZT=zig-$ZARCH-linux-$ZIG_VER.tar.xz
+  ZCACHE="${XDG_CACHE_HOME:-$HOME/.cache}/peggle-online"
+  if [ "$(sha "$ZCACHE/$ZT")" = "$SHA_ZIG" ]; then
+    echo "Using the compiler downloaded earlier ($ZCACHE/$ZT, SHA-256 checked)"
+    ZTAR="$ZCACHE/$ZT"
+  else
+    get "https://ziglang.org/download/$ZIG_VER/$ZT" "$ZT" "$SHA_ZIG"
+    ZTAR="$T/$ZT"
+    # keep it for next time (written under another name first, so a half-copied file is never used)
+    if mkdir -p "$ZCACHE" && cp "$T/$ZT" "$ZCACHE/$ZT.part" && mv -f "$ZCACHE/$ZT.part" "$ZCACHE/$ZT"; then
+      echo "  (kept in $ZCACHE for the next install)"
+    fi
+  fi
+  echo "Unpacking the compiler..."
+  tar -xJf "$ZTAR" -C "$T" || fail "could not unpack $ZT"
+  ZIG="$T/zig-$ZARCH-linux-$ZIG_VER/zig"
+fi
+# Zig's own build caches stay in the temporary folder (deleted at the end).
 export ZIG_GLOBAL_CACHE_DIR="$T/zig-cache" ZIG_LOCAL_CACHE_DIR="$T/zig-cache"
 # source of this exact tag, and the build
 mkdir -p "$T/src"
